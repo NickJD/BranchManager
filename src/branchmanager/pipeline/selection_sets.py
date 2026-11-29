@@ -64,11 +64,114 @@ def _selected(row: dict) -> bool:
 
 
 def _available(row: dict) -> bool:
-    return str(row.get('already_sequenced') or '').strip().lower() == 'true'
+    """True only for a genome record with explicit passing genome QC.
+
+    Partner/workbook declarations (including ``already_sequenced``) are not
+    evidence that an assembly has been imported and validated.
+    """
+    qc = str(row.get('genome_qc_pass', row.get('GenomeQC', '')) or '').strip().casefold()
+    has_genome = bool(str(row.get('genome_id', row.get('GenomeID', '')) or '').strip())
+    status = str(row.get('genome_status', row.get('GenomeStatus', '')) or '').strip().casefold()
+    if status in {'genome_declared_not_validated', 'not_imported', 'pending', 'declared'}:
+        return False
+    if has_genome and qc in {'1', 'true', 'yes', 'pass', 'passed'}:
+        return True
+    # Compatibility for legacy assessment-only callers that predate the
+    # explicit genome evidence fields. Once any explicit genome state is
+    # present, the authoritative fields above take precedence.
+    explicit_state = any(key in row for key in (
+        'genome_status', 'GenomeStatus', 'genome_id', 'GenomeID',
+        'genome_qc_pass', 'GenomeQC',
+    ))
+    return (not explicit_state and
+            str(row.get('already_sequenced') or '').strip().casefold() in {'true', '1', 'yes'})
 
 
 def _committed(row: dict) -> bool:
+    """Count selected genomes as commitments and only validated records as sequenced."""
     return _selected(row) or _available(row)
+
+
+def _genome_states_by_id(db) -> dict[str, dict]:
+    """Read authoritative genome/selection states from SQLite.
+
+    ``selected_for_wgs`` is a partner declaration, not proof of an imported
+    assembly. A pending selection is selected_for_sequencing without a WGS
+    declaration and without an imported genome record.
+    """
+    if db is None:
+        return {}
+    try:
+        with db.connect() as conn:
+            tables = {str(row[0]) for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
+            metadata = {}
+            if 'sequencing_metadata' in tables:
+                metadata = {str(row[0]): {
+                    'selected_for_sequencing': bool(row[1]),
+                    'declared_for_wgs': bool(row[2]),
+                } for row in conn.execute(
+                    'SELECT id, selected_for_sequencing, selected_for_wgs FROM sequencing_metadata'
+                ).fetchall()}
+            genomes = defaultdict(list)
+            if 'genome_records' in tables:
+                for sid, genome_id, qc_pass in conn.execute(
+                    'SELECT sequence_id, genome_id, genome_qc_pass FROM genome_records WHERE sequence_id IS NOT NULL'
+                ).fetchall():
+                    genomes[str(sid)].append({
+                        'genome_id': str(genome_id or ''),
+                        'qc_pass': str(qc_pass).strip().casefold() in {'1','true','yes','pass','passed'},
+                    })
+    except Exception as exc:
+        logger.warning('[PANGENOME] Could not read authoritative genome states: %s', exc)
+        return {}
+    result = {}
+    for sid in set(metadata) | set(genomes):
+        meta = metadata.get(sid, {})
+        records = genomes.get(sid, [])
+        has_record = bool(records)
+        validated = any(item['qc_pass'] for item in records)
+        declared = bool(meta.get('declared_for_wgs') and not has_record)
+        selected_pending = bool(
+            meta.get('selected_for_sequencing') and not meta.get('declared_for_wgs') and not has_record
+        )
+        result[sid] = {
+            'genome_record_present': has_record, 'validated': validated,
+            'declared_unvalidated': declared, 'selected_pending': selected_pending,
+            'selected_for_sequencing': bool(meta.get('selected_for_sequencing')) ,
+            'declared_for_wgs': bool(meta.get('declared_for_wgs')),
+        }
+    return result
+
+
+def _row_genome_state(row: dict, states: dict[str, dict]) -> dict:
+    sid = str(row.get('id') or row.get('sequence_id') or '').strip()
+    return states.get(sid, {})
+
+
+def _is_validated(row: dict, states: dict[str, dict]) -> bool:
+    state = _row_genome_state(row, states)
+    return bool(state['validated']) if state else _available(row)
+
+
+def _is_declared_unvalidated(row: dict, states: dict[str, dict]) -> bool:
+    state = _row_genome_state(row, states)
+    if state:
+        return bool(state['declared_unvalidated'])
+    status = str(row.get('genome_status', row.get('GenomeStatus', '')) or '').strip().upper()
+    return status in {'GENOME_DECLARED_NOT_VALIDATED', 'DECLARED_NOT_VALIDATED', 'NOT_IMPORTED'}
+
+
+def _is_selected_pending(row: dict, states: dict[str, dict]) -> bool:
+    state = _row_genome_state(row, states)
+    if state:
+        return bool(state['selected_pending'])
+    return _selected(row) and not _is_declared_unvalidated(row, states)
+
+
+def _is_committed(row: dict, states: dict[str, dict]) -> bool:
+    return _is_validated(row, states) or _is_selected_pending(row, states)
 
 
 def _evidence_quality(row: dict) -> str:
@@ -194,8 +297,13 @@ def _gtdb_lineage_key(lineage: dict, target_rank: str | None = None) -> str:
 
 
 def _pangenome_lineage(row: dict) -> dict[str, str]:
-    """Return GTDB-derived lineage only; never substitute partner or marker taxonomy."""
-    raw = str(row.get('gtdb_taxonomy') or row.get('gtdbtk_taxonomy') or '').strip()
+    """Return GTDB lineage, or explicitly tagged baseline tree-context lineage.
+
+    Baseline marker taxonomy is permitted only for tree-conflict inspection; it
+    is never used to create pangenome candidate groups or genome counts.
+    """
+    raw = str(row.get('gtdb_taxonomy') or row.get('gtdbtk_taxonomy') or
+              (row.get('_tree_taxonomy') if row.get('_tree_taxonomy_source') == 'BASELINE_MARKER' else '') or '').strip()
     if not raw or raw.casefold() in {'na', 'none', 'unresolved', 'unclassified'}:
         return {}
     status = str(row.get('gtdb_assignment_status') or row.get('gtdb_taxonomy_assignment_status') or '').strip().upper()
@@ -543,8 +651,18 @@ def _tree_reference_rows(db, tree_path, assessment_rows: List[dict]) -> list[dic
                 continue
             result.append({
                 'id': sid, 'gtdb_taxonomy': str(taxonomy),
-                'gtdb_assignment_status': 'CONFIDENT',
                 '_tree_taxonomy_source': 'GTDB_REFERENCE_GENOME',
+            })
+        # Baseline 16S assignments are taxonomic context, not genomes. Include
+        # them in MRCA conflict checks only when the exact sequence is a leaf
+        # in the current tree. They never enter candidate or genome counts.
+        for marker in _baseline_marker_records(db):
+            sid = marker['id']
+            if sid in assessed_ids or sid not in leaves:
+                continue
+            result.append({
+                'id': sid, '_tree_taxonomy': marker['taxonomy'],
+                '_tree_taxonomy_source': 'BASELINE_MARKER',
             })
         return result
     except Exception:
@@ -552,7 +670,7 @@ def _tree_reference_rows(db, tree_path, assessment_rows: List[dict]) -> list[dic
 
 
 def _tree_taxon_clade_agrees(tree_path, members: List[dict], all_rows: List[dict], rank: str, taxon: str) -> tuple[bool, str]:
-    """Check MRCA exclusivity against other catalogue taxa and confident baseline assignments at the same rank."""
+    """Check MRCA exclusivity against candidate, genome and baseline-marker taxonomy at this rank."""
     if not tree_path or not Path(tree_path).exists():
         return False, 'current phylogenetic tree is unavailable'
     try:
@@ -605,6 +723,141 @@ def _farthest_first(rows: List[dict], anchors: List[str], distances: Dict[tuple[
         selected_leaves.append(_tree_leaf(winner))
         remaining.remove(winner)
     return chosen
+
+
+def _baseline_source_ids_by_rank(db) -> dict[tuple[str, str, str], set[str]]:
+    """Index QC-passing baseline genomes by GTDB rank, lineage and baseline tier."""
+    if db is None:
+        return {}
+    try:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT gr.sequence_id, gr.genome_qc_pass, gr.gtdb_taxonomy, "
+                "COALESCE(dr.baseline_tier, '') "
+                "FROM genome_records gr JOIN sequences s ON s.id=gr.sequence_id "
+                "JOIN dataset_roles dr ON dr.dataset=s.dataset "
+                "WHERE dr.role='baseline' AND gr.sequence_id IS NOT NULL"
+            ).fetchall()
+    except Exception:
+        return {}
+    indexed = defaultdict(set)
+    for sid, qc_pass, taxonomy, tier in rows:
+        if str(qc_pass).strip().casefold() not in {'1', 'true', 'yes', 'pass', 'passed'}:
+            continue
+        lineage = parse_taxon_string(str(taxonomy or ''))
+        tier = str(tier or '').strip().casefold()
+        for rank, _rank_name in RANKS:
+            value = str(lineage.get(rank) or '').strip()
+            if not value and rank == 'g' and lineage.get('s'):
+                value = str(lineage['s']).split()[0]
+            if value:
+                indexed[(rank, normalise_taxon_name(value), _gtdb_lineage_key(lineage, rank), tier)].add(str(sid))
+    return indexed
+
+
+def _baseline_marker_ids_by_rank(db) -> dict[tuple[str, str, str, str], set[str]]:
+    """Index baseline 16S records by their stored marker-taxonomy lineage.
+
+    These records provide taxonomic/phylogenetic baseline context even before
+    genome QC and GTDB-Tk results are available. They are deliberately kept
+    separate from the committed-genome index and never increase genome counts.
+    """
+    if db is None:
+        return {}
+    try:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT s.id, COALESCE(t.taxonomy, ''), COALESCE(dr.baseline_tier, ''), "
+                "COALESCE(t.confidence, 0) "
+                "FROM sequences s JOIN dataset_roles dr ON dr.dataset=s.dataset "
+                "LEFT JOIN taxonomy t ON t.id=s.id "
+                "WHERE dr.role='baseline' ORDER BY s.id, t.confidence DESC"
+            ).fetchall()
+    except Exception:
+        return {}
+    indexed = defaultdict(set)
+    seen = set()
+    for sid, taxonomy, tier, confidence in rows:
+        sid = str(sid or '').strip()
+        if not sid or (sid in seen) or not str(taxonomy or '').strip():
+            continue
+        seen.add(sid)
+        lineage = parse_taxon_string(str(taxonomy))
+        tier = str(tier or '').strip().casefold()
+        for rank, _rank_name in RANKS:
+            value = str(lineage.get(rank) or '').strip()
+            if not value and rank == 'g' and lineage.get('s'):
+                value = str(lineage['s']).split()[0]
+            if value:
+                indexed[(rank, normalise_taxon_name(value), _gtdb_lineage_key(lineage, rank), tier)].add(sid)
+    return indexed
+
+
+def _baseline_marker_records(db) -> list[dict]:
+    """Return one best taxonomy assignment per baseline marker sequence.
+
+    Marker taxonomy may be less resolved than GTDB-Tk taxonomy. Keep its
+    available ranks rather than requiring a complete GTDB lineage.
+    """
+    if db is None:
+        return []
+    try:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT s.id, COALESCE(t.taxonomy, ''), COALESCE(dr.baseline_tier, ''), "
+                "COALESCE(t.confidence, 0) "
+                "FROM sequences s JOIN dataset_roles dr ON dr.dataset=s.dataset "
+                "LEFT JOIN taxonomy t ON t.id=s.id "
+                "WHERE dr.role='baseline' ORDER BY s.id, t.confidence DESC"
+            ).fetchall()
+    except Exception:
+        return []
+    records, seen = [], set()
+    for sid, taxonomy, tier, confidence in rows:
+        sid = str(sid or '').strip()
+        if not sid or sid in seen or not str(taxonomy or '').strip():
+            continue
+        lineage = parse_taxon_string(str(taxonomy))
+        if not any(str(lineage.get(rank) or '').strip() for rank, _ in RANKS):
+            continue
+        seen.add(sid)
+        records.append({'id': sid, 'lineage': lineage,
+                        'tier': str(tier or '').strip().casefold(),
+                        'confidence': confidence, 'taxonomy': str(taxonomy)})
+    return records
+
+
+def _baseline_lineage_matches(candidate_lineage: dict, marker_lineage: dict, rank: str) -> bool:
+    """Match at a shared rank while rejecting contradictory shared ancestors.
+
+    Missing ranks are tolerated; a known conflicting parent rank is not.
+    This permits family-only marker assignments to contribute at family and
+    higher ranks without pretending they have species-level resolution.
+    """
+    candidate_value = normalise_taxon_name(str(candidate_lineage.get(rank) or ''))
+    marker_value = normalise_taxon_name(str(marker_lineage.get(rank) or ''))
+    if not candidate_value or not marker_value or candidate_value != marker_value:
+        return False
+    rank_codes = [code for code, _ in RANKS]
+    target_index = rank_codes.index(rank)
+    # RANKS is ordered species -> domain. Ancestors therefore occur after
+    # the requested rank, not before it. Descendant checks would reject valid
+    # partial assignments while failing to detect contradictory parents.
+    for code in rank_codes[target_index + 1:]:
+        left = normalise_taxon_name(str(candidate_lineage.get(code) or ''))
+        right = normalise_taxon_name(str(marker_lineage.get(code) or ''))
+        if left and right and left != right:
+            return False
+    return True
+
+
+def _baseline_marker_ids_for_lineage(records: list[dict], lineage: dict, rank: str) -> tuple[set[str], set[str]]:
+    matched = [record for record in records
+               if _baseline_lineage_matches(lineage, record['lineage'], rank)]
+    return (
+        {record['id'] for record in matched if record['tier'] == 'priority'},
+        {record['id'] for record in matched if record['tier'] == 'secondary'},
+    )
 
 
 def _committed_ids_by_rank(db) -> dict[tuple[str, str], list[str]]:
@@ -668,8 +921,11 @@ def write_pangenome_hierarchy_tsv(
                     'id': sid, 'dataset': str(dataset or ''),
                     'taxonomy': str(taxonomy or ''),
                     'gtdb_taxonomy': str(taxonomy or ''),
-                    'gtdb_assignment_status': 'CONFIDENT',
-                    'classification_assignment_status': 'PROVISIONAL',
+                    # A passing genome QC flag does not establish GTDB
+                    # assignment confidence. Preserve the recorded taxonomy
+                    # without manufacturing a confidence classification.
+                    'gtdb_assignment_status': '',
+                    'classification_assignment_status': 'GENOME_TAXONOMY_RECORDED',
                     'already_sequenced': 'true', 'selected_for_genome_sequencing': 'false',
                     'local_neighbourhood_figure': 'no_tree_context',
                     'genome_id': str(genome_id or ''), 'genome_qc_pass': qc_pass,
@@ -691,6 +947,8 @@ def write_pangenome_hierarchy_tsv(
                 lineage_key = _gtdb_lineage_key(lineage, rank)
                 grouped[(rank, normalise_taxon_name(value), context, lineage_source, lineage_key)].append(row)
     committed = _committed_ids_by_rank(db)
+    genome_states = _genome_states_by_id(db)
+    baseline_marker_records = _baseline_marker_records(db)
     tree_context_rows = _tree_reference_rows(db, tree_path, pangenome_rows)
     all_tree_rows = list(pangenome_rows) + tree_context_rows
     output = []
@@ -712,27 +970,43 @@ def write_pangenome_hierarchy_tsv(
                 tree_path, members, all_tree_rows, rank, taxon,
             )
         committed_ids = committed.get((rank, _normalised, _lineage_key), [])
+        matched_marker_records = [
+            marker for marker in baseline_marker_records
+            if _baseline_lineage_matches(_pangenome_lineage(members[0]), marker['lineage'], rank)
+        ]
+        hungate_marker_ids = {marker['id'] for marker in matched_marker_records if marker['tier'] == 'priority'}
+        secondary_marker_ids = {marker['id'] for marker in matched_marker_records if marker['tier'] == 'secondary'}
+        baseline_marker_ids = sorted(hungate_marker_ids | secondary_marker_ids)
         # Pangenome targets are defined at GTDB rank/taxon, not at the
         # individual local-tree-clade level.  Candidate-set reporting already
         # counts committed isolates across every clade for this taxon; use the
         # same universe here so hierarchy rows cannot report a different gap
         # merely because a committed isolate belongs to another neighbourhood.
-        current_committed = set()
+        current_validated = set()
+        current_selected_pending = set()
+        declared_unvalidated = set()
         for candidate in pangenome_rows:
             candidate_lineage = _pangenome_lineage(candidate)
             candidate_value = str(candidate_lineage.get(rank) or '').strip()
             if not candidate_value and rank == 'g' and candidate_lineage.get('s'):
                 candidate_value = str(candidate_lineage['s']).split()[0]
-            if (
-                candidate_value
-                and normalise_taxon_name(candidate_value) == _normalised
-                and _gtdb_lineage_key(candidate_lineage, rank) == _lineage_key
-                and _committed(candidate)
-            ):
-                candidate_id = str(candidate.get('id') or candidate.get('sequence_id') or '').strip()
-                if candidate_id:
-                    current_committed.add(candidate_id)
-        all_committed = sorted(set(committed_ids) | current_committed)
+            if not (candidate_value
+                    and normalise_taxon_name(candidate_value) == _normalised
+                    and _gtdb_lineage_key(candidate_lineage, rank) == _lineage_key):
+                continue
+            candidate_id = str(candidate.get('id') or candidate.get('sequence_id') or '').strip()
+            if not candidate_id:
+                continue
+            if _is_validated(candidate, genome_states):
+                current_validated.add(candidate_id)
+            elif _is_selected_pending(candidate, genome_states):
+                current_selected_pending.add(candidate_id)
+            elif _is_declared_unvalidated(candidate, genome_states):
+                declared_unvalidated.add(candidate_id)
+        validated_ids = sorted(set(committed_ids) | current_validated)
+        selected_pending_ids = sorted(current_selected_pending - set(validated_ids))
+        declared_unvalidated_ids = sorted(declared_unvalidated - set(validated_ids) - set(selected_pending_ids))
+        all_committed = sorted(set(validated_ids) | set(selected_pending_ids))
         # Formal targets/gaps require a usable GTDB lineage and validated tree context.
         eligible = bool(taxon and lineage_source == 'GTDB' and leaves_ok and tree_ok)
         if lineage_source != 'GTDB':
@@ -756,6 +1030,18 @@ def write_pangenome_hierarchy_tsv(
             'CandidateCount': len(members),
             'CommittedGenomeCount': count,
             'CommittedGenomeIDs': ';'.join(all_committed) or 'None',
+            'ValidatedGenomeCount': len(validated_ids),
+            'ValidatedGenomeIDs': ';'.join(validated_ids) or 'None',
+            'SelectedPendingGenomeCount': len(selected_pending_ids),
+            'SelectedPendingGenomeIDs': ';'.join(selected_pending_ids) or 'None',
+            'DeclaredUnvalidatedGenomeCount': len(declared_unvalidated_ids),
+            'DeclaredUnvalidatedGenomeIDs': ';'.join(declared_unvalidated_ids) or 'None',
+            'BaselineMarkerCount': len(baseline_marker_ids),
+            'BaselineMarkerIDs': ';'.join(baseline_marker_ids) or 'None',
+            'HungateBaselineMarkers': len(hungate_marker_ids),
+            'HungateBaselineMarkersIDs': ';'.join(sorted(hungate_marker_ids)) or 'None',
+            'SecondaryBaselineMarkers': len(secondary_marker_ids),
+            'SecondaryBaselineMarkersIDs': ';'.join(sorted(secondary_marker_ids)) or 'None',
             'PangenomeTarget': target if eligible else 'NA',
             'PangenomeGap': max(0, target-count) if eligible else 'NA',
             'PangenomeEligible': 'Yes' if eligible else 'No',
@@ -766,9 +1052,75 @@ def write_pangenome_hierarchy_tsv(
             'ClassifierUnresolvedIDs': ';'.join(sorted(unresolved)) or 'None',
             'CandidateIDs': ';'.join(sorted(str(row.get('id')) for row in members)),
         })
+    # Preserve marker-represented baseline taxa even when no candidate group
+    # exists at that rank. These rows are explicitly marker-only and cannot
+    # contribute to committed genome counts or formal genome targets.
+    candidate_group_lineages = [
+        (key[0], key[1], _pangenome_lineage(members[0]))
+        for key, members in grouped.items()
+    ]
+    baseline_only = defaultdict(lambda: {'priority': set(), 'secondary': set(), 'lineage': None})
+    for marker in baseline_marker_records:
+        lineage = marker['lineage']
+        for rank, rank_name in RANKS:
+            value = str(lineage.get(rank) or '').strip()
+            if not value and rank == 'g' and lineage.get('s'):
+                value = str(lineage['s']).split()[0]
+            if not value or value.casefold() in {'na', 'none', 'unclassified', 'uncultured'}:
+                continue
+            norm = normalise_taxon_name(value)
+            represented = any(
+                candidate_rank == rank and candidate_norm == norm
+                and _baseline_lineage_matches(candidate_lineage, lineage, rank)
+                for candidate_rank, candidate_norm, candidate_lineage in candidate_group_lineages
+            )
+            if represented:
+                continue
+            key = (rank, norm, _gtdb_lineage_key(lineage, rank))
+            baseline_only[key]['lineage'] = lineage
+            tier_key = 'priority' if marker['tier'] == 'priority' else 'secondary'
+            baseline_only[key][tier_key].add(marker['id'])
+    for (rank, _norm, lineage_key), record in sorted(baseline_only.items()):
+        lineage = record['lineage'] or {}
+        taxon = str(lineage.get(rank) or '').strip()
+        hungate_ids = sorted(record['priority'])
+        secondary_ids = sorted(record['secondary'])
+        marker_ids = sorted(set(hungate_ids) | set(secondary_ids))
+        output.append({
+            'PangenomeRank': dict(RANKS).get(rank, rank).upper(),
+            'PangenomeTaxon': taxon or 'NA',
+            'TaxonomyProvenance': 'BASELINE_MARKER',
+            'LocalTreeContext': 'baseline_only_no_candidate_clade',
+            'CandidateCount': 0,
+            'CommittedGenomeCount': 0,
+            'CommittedGenomeIDs': 'None',
+            'ValidatedGenomeCount': 0, 'ValidatedGenomeIDs': 'None',
+            'SelectedPendingGenomeCount': 0, 'SelectedPendingGenomeIDs': 'None',
+            'DeclaredUnvalidatedGenomeCount': 0, 'DeclaredUnvalidatedGenomeIDs': 'None',
+            'BaselineMarkerCount': len(marker_ids),
+            'BaselineMarkerIDs': ';'.join(marker_ids) or 'None',
+            'HungateBaselineMarkers': len(hungate_ids),
+            'HungateBaselineMarkersIDs': ';'.join(hungate_ids) or 'None',
+            'SecondaryBaselineMarkers': len(secondary_ids),
+            'SecondaryBaselineMarkersIDs': ';'.join(secondary_ids) or 'None',
+            'PangenomeTarget': 'NA',
+            'PangenomeGap': 'NA',
+            'PangenomeEligible': 'No',
+            'EligibilityReason': 'Baseline marker evidence only; no candidate group or genome-resolved GTDB/tree context',
+            'ClassifierMarkerGTDBDisagreementCount': 0,
+            'ClassifierMarkerGTDBDisagreementIDs': 'None',
+            'ClassifierUnresolvedCount': 0,
+            'ClassifierUnresolvedIDs': 'None',
+            'CandidateIDs': 'None',
+        })
+
     fields = [
         'PangenomeRank','PangenomeTaxon','TaxonomyProvenance','LocalTreeContext','CandidateCount',
-        'CommittedGenomeCount','CommittedGenomeIDs','PangenomeTarget','PangenomeGap',
+        'CommittedGenomeCount','CommittedGenomeIDs','ValidatedGenomeCount','ValidatedGenomeIDs',
+        'SelectedPendingGenomeCount','SelectedPendingGenomeIDs','DeclaredUnvalidatedGenomeCount',
+        'DeclaredUnvalidatedGenomeIDs','BaselineMarkerCount','BaselineMarkerIDs',
+        'HungateBaselineMarkers','HungateBaselineMarkersIDs','SecondaryBaselineMarkers',
+        'SecondaryBaselineMarkersIDs','PangenomeTarget','PangenomeGap',
         'PangenomeEligible','EligibilityReason','ClassifierMarkerGTDBDisagreementCount',
         'ClassifierMarkerGTDBDisagreementIDs','ClassifierUnresolvedCount',
         'ClassifierUnresolvedIDs','CandidateIDs',
@@ -818,6 +1170,9 @@ def build_sequencing_sets(
         group_metadata[key] = (basis, taxon)
 
     committed_by_rank = _committed_ids_by_rank(db)
+    genome_states = _genome_states_by_id(db)
+    baseline_source_by_rank = _baseline_source_ids_by_rank(db)
+    baseline_marker_records = _baseline_marker_records(db)
     tree_context_rows = _tree_reference_rows(db, tree_path, assessment_rows)
     all_tree_rows = list(assessment_rows) + tree_context_rows
     leaf_ids = [_tree_leaf(row) for row in assessment_rows]
@@ -875,24 +1230,32 @@ def build_sequencing_sets(
             for assessment_row in assessment_rows:
                 candidate_rank, _candidate_rank_name, candidate_taxon = _partner_rank_taxon(assessment_row)
                 if (
-                    _committed(assessment_row) and candidate_rank == rank
+                    _is_committed(assessment_row, genome_states) and candidate_rank == rank
                     and normalise_taxon_name(candidate_taxon) == normalise_taxon_name(partner_taxon)
                     and _gtdb_lineage_key(_pangenome_lineage(assessment_row), rank) == group_lineage_key
                 ): 
                     current_committed_for_taxon.add(str(assessment_row.get('id')))
         committed_ids = (
             sorted(set(committed_by_rank.get(taxon_key, [])) | current_committed_for_taxon)
-            if pangenome_eligible else sorted(str(row.get('id')) for row in members if _committed(row))
+            if pangenome_eligible else sorted(str(row.get('id')) for row in members if _is_committed(row, genome_states))
         )
         # Counts are drawn from the rank-matched committed index. This avoids
         # reusing species-only novelty metrics for genus/family groups.
-        committed_count = len(committed_ids) if pangenome_eligible else len([row for row in members if _committed(row)])
+        committed_count = len(committed_ids) if pangenome_eligible else len([row for row in members if _is_committed(row, genome_states)])
         baseline_count = max(0, len(set(committed_ids) - current_committed_for_taxon)) if pangenome_eligible else 0
-        # Keep source-specific baseline counts separate from the generic
-        # rank-matched total; the rank index combines all registered baselines.
-        hungate_count = 0
-        secondary_count = 0
-        selected_count = len([row for row in members if _selected(row)]) if pangenome_eligible else 0
+        # Source-specific baseline counts are calculated from the same
+        # QC-passing, GTDB-rank-matched genome inventory as the aggregate count.
+        source_key = (rank, normalise_taxon_name(partner_taxon), group_lineage_key)
+        hungate_ids = baseline_source_by_rank.get((*source_key, 'priority'), set()) if pangenome_eligible else set()
+        secondary_ids = baseline_source_by_rank.get((*source_key, 'secondary'), set()) if pangenome_eligible else set()
+        hungate_count = len(hungate_ids)
+        secondary_count = len(secondary_ids)
+        hungate_marker_ids, secondary_marker_ids = (
+            _baseline_marker_ids_for_lineage(baseline_marker_records, _pangenome_lineage(members[0]), rank)
+            if rank and partner_taxon else (set(), set())
+        )
+        baseline_marker_ids = sorted(hungate_marker_ids | secondary_marker_ids)
+        selected_count = len([row for row in members if _is_selected_pending(row, genome_states)]) if pangenome_eligible else 0
         pending_count = selected_count
         gap = max(0, target - committed_count) if pangenome_eligible else target
         reported_target = target if pangenome_eligible else 'NA'
@@ -977,13 +1340,19 @@ def build_sequencing_sets(
         eligible = []
         redundant_count = 0
         for row in members:
-            if _available(row):
+            if _is_validated(row, genome_states):
                 row['sequencing_set_role'] = 'SEQUENCED'
-                row['sequencing_set_reason'] = 'genome already sequenced and available'
+                row['sequencing_set_reason'] = 'imported genome record has passing genome QC'
                 row['baseline_redundancy_status'] = 'NOT_APPLICABLE_COMMITTED'
                 row['baseline_extension_status'] = 'NOT_APPLICABLE_COMMITTED'
                 continue
-            if _selected(row):
+            if _is_declared_unvalidated(row, genome_states):
+                row['sequencing_set_role'] = 'DECLARED_UNVALIDATED'
+                row['sequencing_set_reason'] = 'partner declared a genome, but no imported genome record is available for validation'
+                row['baseline_redundancy_status'] = 'NOT_APPLICABLE_DECLARED'
+                row['baseline_extension_status'] = 'NOT_APPLICABLE_DECLARED'
+                continue
+            if _is_selected_pending(row, genome_states):
                 row['sequencing_set_role'] = 'COMMITTED'
                 row['sequencing_set_reason'] = 'already selected for genome sequencing; genome not yet available'
                 row['baseline_redundancy_status'] = 'NOT_APPLICABLE_COMMITTED'
@@ -1086,6 +1455,12 @@ def build_sequencing_sets(
                 'BaselineAnchorIDs': ';'.join(baseline_anchor_ids) or 'None',
                 'HungateAnchorIDs': ';'.join(hungate_anchor_ids) or 'None',
                 'SecondaryBaselineAnchorIDs': ';'.join(secondary_anchor_ids) or 'None',
+                'HungateBaselineMarkers': len(hungate_marker_ids),
+                'HungateBaselineMarkersIDs': ';'.join(sorted(hungate_marker_ids)) or 'None',
+                'SecondaryBaselineMarkers': len(secondary_marker_ids),
+                'SecondaryBaselineMarkersIDs': ';'.join(sorted(secondary_marker_ids)) or 'None',
+                'BaselineMarkerCount': len(baseline_marker_ids),
+                'BaselineMarkerIDs': ';'.join(baseline_marker_ids) or 'None',
                 'NovelLookingClade': 'Yes' if novel_clade else 'No',
                 'HungateBaselineGenomes': hungate_count,
                 'SecondaryBaselineGenomes': secondary_count,
@@ -1153,7 +1528,9 @@ def build_sequencing_sets(
     ))
     fields = list(output_rows[0]) if output_rows else [
         'SetID', 'GroupType', 'GroupBasis', 'AssessmentTaxon', 'BaselineAnchorIDs',
-        'HungateAnchorIDs', 'SecondaryBaselineAnchorIDs',
+        'HungateAnchorIDs', 'SecondaryBaselineAnchorIDs', 'HungateBaselineMarkers',
+        'SecondaryBaselineMarkers', 'HungateBaselineMarkersIDs',
+        'SecondaryBaselineMarkersIDs', 'BaselineMarkerCount', 'BaselineMarkerIDs',
         'NovelLookingClade', 'HungateBaselineGenomes', 'SecondaryBaselineGenomes',
         'CulturedProjectBaselineGenomes', 'BaselineGenomes',
         'SequencedPartnerGenomes', 'SelectedPendingGenomes', 'CommittedGenomeCount', 'CommittedGenomeIDs',

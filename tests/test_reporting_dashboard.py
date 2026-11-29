@@ -546,3 +546,38 @@ def test_dashboard_uses_full_assessment_not_shortlist_and_keeps_failed_qc_visibl
     failed = next(row for row in data['explorer_records'] if row['id'] == 'UoG_0001')
     assert failed['marker_qc'] == 'FAIL_QC'
     assert failed['recommendation'] == 'REVIEW BEFORE SELECTION'
+
+
+def test_dashboard_keeps_marker_assessment_denominators_separate_from_inventory(tmp_path):
+    assessment = tmp_path / "assessment"
+    assessment.mkdir()
+    _write_tsv(assessment / "selection_summary.tsv", [
+        {"SequenceID": "MARKER_1", "PartnerID": "QUB", "MarkerQC": "PASS_HIGH_CONFIDENCE",
+         "EvidenceQuality": "HIGH"},
+        {"SequenceID": "GENOME_ONLY_1", "PartnerID": "AAFC", "GenomeStatus": "GENOME_QC_PASSED"},
+        {"SequenceID": "PENDING_1", "PartnerID": "BSI", "GenomeStatus": "NO_GENOME_RECORDED"},
+    ])
+    _write_tsv(assessment / "sequence_assessment.tsv", [
+        {"ID": "MARKER_1", "MarkerQC": "PASS_HIGH_CONFIDENCE",
+         "EvidenceQuality": "HIGH", "Taxon_GG2_2024_09": "g__Example",
+         "AssignmentStatus_GG2_2024_09": "CONFIDENT"},
+    ])
+    _write_tsv(assessment / "genome_collection_assessment.tsv", [{
+        "sequence_id": "GENOME_ONLY_1", "partner_id": "AAFC", "genome_id": "GCA_TEST.1",
+        "genome_status": "GENOME_QC_PASSED", "genome_qc_pass": "1",
+        "gtdb_taxonomy": "d__Bacteria;p__Bacillota;g__Example",
+    }])
+    output = Path(write_performance_review_dashboard(
+        assessment / "selection_summary.tsv", tmp_path,
+    ))
+    page = output.read_text(encoding="utf-8")
+    marker = '<script id="dashboard-data" type="application/json">'
+    payload_start = page.index(marker) + len(marker)
+    payload_end = page.index("</script>", payload_start)
+    data = json.loads(page[payload_start:payload_end])
+    assert data["counts"]["inventory_total"] == 3
+    assert data["counts"]["total"] == 1
+    assert sum(data["counts"]["qc"].values()) == 1
+    assert data["counts"]["genome_only_records"] == 1
+    assert data["counts"]["markerless_without_genome"] == 1
+    assert sum(data["counts"]["taxonomy"]["Genome Taxonomy Database (GG2 2024-09)"].values()) == 1

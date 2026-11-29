@@ -29,7 +29,7 @@ def _genome_row(sequence_id, partner_id, genome_id):
     }
 
 
-def test_cli_registers_table_then_imports_genome_results(tmp_path):
+def test_cli_imports_genome_results_and_registers_in_one_pass(tmp_path):
     source = tmp_path / 'Genome_Results.tsv'
     _write_table(source, [
         _genome_row('AAFC_0001', 'AAFC', 'LRC159'),
@@ -40,23 +40,23 @@ def test_cli_registers_table_then_imports_genome_results(tmp_path):
     db.initialise()
 
     cli_core.main([
-        'import-partner-workbook', '--db', str(db_path), '--input', str(source),
-        '--genome-only', '--dataset', 'Genome_Only', '--out', str(tmp_path / 'registration'),
+        'import-genome-results', '--db', str(db_path), '--results-tsv', str(source),
+        '--dataset', 'Genome_Only', '--out', str(tmp_path / 'genome_import'),
     ])
 
     db = Database(str(db_path))
     assert set(db.get_all_ids()) == {'AAFC_0001', 'IAS_CAAS_0001'}
     metadata = db.get_sequencing_metadata_for_ids()
     assert metadata['AAFC_0001']['partner_id'] == 'AAFC'
-    assert metadata['AAFC_0001']['selected_for_wgs'] is False
-    assert metadata['AAFC_0001']['project_metadata']['genome_registration_source'] == str(source)
-    with db.connect() as conn:
-        assert conn.execute('SELECT COUNT(*) FROM genome_records').fetchone()[0] == 0
-        assert conn.execute("SELECT sequence FROM sequences WHERE id='AAFC_0001'").fetchone()[0] in ('', None)
-    result = import_precomputed_genome_results(db, source)
-    assert result['records'] == 2
+    assert metadata['AAFC_0001']['selected_for_wgs'] is True
+    assert metadata['AAFC_0001']['project_metadata']['registration_type'] == 'genome_only_partner_isolate'
     with db.connect() as conn:
         assert conn.execute('SELECT COUNT(*) FROM genome_records').fetchone()[0] == 2
+        assert conn.execute("SELECT sequence FROM sequences WHERE id='AAFC_0001'").fetchone()[0] in ('', None)
+    summary = json.loads((tmp_path / 'genome_import' / 'genome_results_import_summary.json').read_text())
+    assert summary['newly_registered'] == 2
+    report = tmp_path / 'genome_import' / 'genome_results_registration_and_import_report.tsv'
+    assert report.is_file()
 
 
 def test_csv_registration_is_idempotent_and_preserves_existing_marker(tmp_path):

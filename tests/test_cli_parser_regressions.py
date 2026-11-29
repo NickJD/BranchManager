@@ -12,11 +12,13 @@ def test_import_genome_results_parser_has_staging_output_argument():
         "import-genome-results",
         "--db", "project.db",
         "--results-tsv", "genomes.tsv",
+        "--dataset", "RumenGateway_Genome_Only",
         "--out", "genome_import",
         "--dry-run",
     ])
     assert args.db == "project.db"
     assert args.results_tsv == "genomes.tsv"
+    assert args.dataset == "RumenGateway_Genome_Only"
     assert args.out == "genome_import"
     assert args.dry_run is True
 
@@ -54,3 +56,17 @@ def test_cli_version_option(option, capsys):
 
     captured = capsys.readouterr()
     assert f"branchmanager {__version__}" in captured.out
+
+def test_import_genome_results_accepts_release_context_without_explicit_db():
+    parser = build_parser()
+    args = parser.parse_args([
+        "import-genome-results",
+        "--release", "20261129_001",
+        "--results-tsv", "genomes.tsv",
+        "--dataset", "RumenGateway_Genome_Only",
+        "--dry-run",
+        "--out", "genome_import",
+    ])
+    assert args.release_context == "20261129_001"
+    assert args.db is None
+    assert args.dataset == "RumenGateway_Genome_Only"

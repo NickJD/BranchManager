@@ -58,6 +58,33 @@ def test_latest_performance_review_manifest_is_found(tmp_path):
     assert latest_performance_review_manifest(db_path) == manifest.resolve()
 
 
+def test_promoted_dashboard_assessment_links_are_rebased(tmp_path):
+    import shutil
+
+    from branchmanager.cli_core import _rewrite_promoted_dashboard_links
+
+    source = tmp_path / 'nested_review' / 'performance_review_dashboard.html'
+    source.parent.mkdir()
+    source_html = (
+        '<a href="assessment/pangenome_hierarchy.tsv">Hierarchy</a>'
+        '<script>const data={"figure":"assessment/neighbourhoods/clade_049.png"};</script>'
+        '<a href="#phylogeny">Phylogeny</a>'
+    )
+    source.write_text(source_html)
+    assessment = tmp_path / 'release' / 'assessment'
+    dashboard = tmp_path / 'release' / 'dashboard' / source.name
+    dashboard.parent.mkdir(parents=True)
+    shutil.copy2(source, dashboard)
+
+    _rewrite_promoted_dashboard_links(dashboard, assessment)
+
+    promoted_html = dashboard.read_text()
+    assert 'href="../assessment/pangenome_hierarchy.tsv"' in promoted_html
+    assert '"figure":"../assessment/neighbourhoods/clade_049.png"' in promoted_html
+    assert 'href="#phylogeny"' in promoted_html
+    assert source.read_text() == source_html
+
+
 def test_inherit_review_args_prefers_absolute_manifest_inputs(tmp_path):
     from branchmanager.continuation import inherit_performance_review_args
 
@@ -120,7 +147,7 @@ def test_continue_project_publishes_new_version_only_after_mock_assessment(tmp_p
         writer.writerow({'sequence_id': 'AU_0001', 'partner_id': 'AU', 'selected_for_genome_sequencing': 'no', 'already_sequenced': 'no', 'addition_method': 'marker_sequence', 'taxon': 'Bacteria', 'partner_own_ids': 'partner-1'})
         writer.writerow({'sequence_id': 'AU_0002', 'partner_id': 'AU', 'selected_for_genome_sequencing': 'yes', 'already_sequenced': 'yes', 'addition_method': '', 'taxon': 'Bacteria', 'partner_own_ids': 'partner-2'})
     genomes = root / 'genomes.tsv'
-    genomes.write_text('sequence_id\tgenome_id\tgenome_status\tgenome_qc_pass\tcompleteness\tcontamination\tgtdb_taxonomy\nAU_0002\tGCA_TEST.1\tGENOME_QC_PASSED\ttrue\t98\t1\td__Bacteria;p__Bacillota\n')
+    genomes.write_text('sequence_id\tpartner_id\tgenome_id\tgenome_status\tgenome_qc_pass\tcompleteness\tcontamination\tgtdb_taxonomy\nAU_0002\tAU\tGCA_TEST.1\tGENOME_QC_PASSED\ttrue\t98\t1\td__Bacteria;p__Bacillota\n')
 
     def fake_review(review_args):
         review_root = Path(review_args.out)
@@ -136,6 +163,7 @@ def test_continue_project_publishes_new_version_only_after_mock_assessment(tmp_p
     args = argparse.Namespace(
         db=str(db_path), partner_catalogue=str(catalogue), genome_results=str(genomes),
         partner_workbook=None, partner_workbook_sheet='Bulk Upload Template', partner_workbook_dataset='AU_01',
+        genome_results_dataset='RumenGateway_Genome_Only_Continuation',
         marker_fasta=None, marker_qc=None, marker_review=None, replacement_policy='prompt', marker_dataset='Continuation_Markers',
         ref=None, taxa=None, main_ref=None, mwl=None, mwl_sheet=None, threads=None,
         baseline_fasta=None, baseline_taxa_assignments=None, chimera_ref=None, anchors=None,
@@ -148,7 +176,11 @@ def test_continue_project_publishes_new_version_only_after_mock_assessment(tmp_p
     with sqlite3.connect(db_path) as conn:
         assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         genome_count = conn.execute('SELECT COUNT(*) FROM genome_records WHERE sequence_id="AU_0002"').fetchone()[0]
+        new_dataset = conn.execute('SELECT dataset FROM sequences WHERE id="AU_0002"').fetchone()[0]
+        genome_available = conn.execute('SELECT genomes_available FROM dataset_roles WHERE dataset="RumenGateway_Genome_Only_Continuation"').fetchone()[0]
     assert genome_count == 1
+    assert new_dataset == 'RumenGateway_Genome_Only_Continuation'
+    assert genome_available == 1
     versions = sorted(path for path in (root / 'versions').iterdir() if path.is_dir())
     assert len(versions) == 1
     version = versions[0]
@@ -189,13 +221,14 @@ def test_continue_project_failed_assessment_does_not_publish(tmp_path, monkeypat
         writer.writerow({'sequence_id': 'AU_0001', 'partner_id': 'AU', 'selected_for_genome_sequencing': 'no', 'already_sequenced': 'no', 'addition_method': 'marker_sequence', 'taxon': 'Bacteria'})
         writer.writerow({'sequence_id': 'AU_0002', 'partner_id': 'AU', 'selected_for_genome_sequencing': 'yes', 'already_sequenced': 'yes', 'addition_method': '', 'taxon': 'Bacteria'})
     genomes = tmp_path / 'genomes.tsv'
-    genomes.write_text('sequence_id\tgenome_id\tgenome_status\tgenome_qc_pass\nAU_0002\tGCA_TEST.2\tSEQUENCED\ttrue\n')
+    genomes.write_text('sequence_id\tpartner_id\tgenome_id\tgenome_status\tgenome_qc_pass\nAU_0002\tAU\tGCA_TEST.2\tSEQUENCED\ttrue\n')
     def failing_review(_review_args):
         raise RuntimeError('simulated assessment failure')
     monkeypatch.setattr('branchmanager.cli_core.cmd_performance_review', failing_review)
     args = argparse.Namespace(
         db=str(db_path), partner_catalogue=str(catalogue), genome_results=str(genomes), partner_workbook=None,
-        partner_workbook_sheet=None, partner_workbook_dataset='AU_01', marker_fasta=None, marker_qc=None,
+        partner_workbook_sheet=None, partner_workbook_dataset='AU_01',
+        genome_results_dataset='RumenGateway_Genome_Only_Continuation', marker_fasta=None, marker_qc=None,
         marker_review=None, taxa_assignments=None, replacement_policy='prompt', marker_dataset='Continuation_Markers',
         ref=None, taxa=None, main_ref=None, mwl=None, mwl_sheet=None, threads=None, baseline_fasta=None,
         baseline_taxa_assignments=None, chimera_ref=None, anchors=None, alt_ref=None, alt_taxa=None, alt_ref_name=None,

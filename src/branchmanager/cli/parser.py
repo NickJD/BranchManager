@@ -864,6 +864,10 @@ def build_parser():
         '--genome-results', required=True, help='Genome Results TSV/CSV containing completed genome evidence.'
     )
     continue_project_parser.add_argument(
+        '--genome-results-dataset', default='RumenGateway_Genome_Only_Continuation',
+        help='Candidate dataset for new genome-only isolates found in the cumulative genome-results file; existing isolate datasets are preserved.',
+    )
+    continue_project_parser.add_argument(
         '--partner-workbook', default=None, help='Optional partner workbook or survey CSV for additional metadata.'
     )
     continue_project_parser.add_argument(
@@ -1049,9 +1053,12 @@ def build_parser():
 
     genome_results_parser.add_argument('--db', required=True)
     genome_results_parser.add_argument(
-        '--results-tsv',
-        required=True,
-        help='TSV with sequence_id, genome_id, genome_status, genome_qc_pass, completeness, contamination and gtdb_taxonomy.',
+        '--results-tsv', required=True,
+        help='TSV with sequence_id, partner_id, genome_id and genome QC/GTDB fields. New genome-only isolates are registered from this file.',
+    )
+    genome_results_parser.add_argument(
+        '--dataset', required=True,
+        help='Candidate collection for newly registered genome-only partner isolates; existing baseline records retain their current dataset.',
     )
     genome_results_parser.add_argument('--dry-run', action='store_true')
     genome_results_parser.add_argument(

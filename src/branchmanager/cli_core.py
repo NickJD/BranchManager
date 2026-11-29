@@ -4031,7 +4031,7 @@ def _cmd_performance_review_impl(args):
                 )
                 selection_summary_path = write_selection_summary_tsv(
                     Path(outdir) / 'selection_summary.tsv', assessment_rows,
-                    assessment_db_name=run_main_db_name,
+                    assessment_db_name=run_main_db_name, db=db,
                 )
                 baseline_hits_path = write_baseline_hits_tsv(Path(outdir) / 'baseline_hits.tsv', assessment_rows)
                 try:
@@ -5538,7 +5538,16 @@ def cmd_continue_project(args):
             current_locked_snapshot.unlink(missing_ok=True)
             db = Database(str(staged_db))
             db.initialise()
-            manifest.add_stage('data_reconciliation', 'RUNNING', detail='cumulative catalogue, partner metadata, and genome evidence')
+            manifest.add_stage('data_reconciliation', 'RUNNING', detail='cumulative genome registration/evidence, catalogue and partner metadata')
+            # Import genome results first: this file owns genome-only isolate
+            # registration and places genuinely new genome records in the
+            # continuation genome collection. The cumulative catalogue then
+            # enriches those same records without changing their dataset.
+            genome_summary = import_precomputed_genome_results(
+                db, args.genome_results,
+                dataset=getattr(args, 'genome_results_dataset', 'RumenGateway_Genome_Only_Continuation'),
+                dry_run=False,
+            )
             catalogue_rows = import_partner_catalogue(db, args.partner_catalogue)
             catalogue_report = write_partner_catalogue_import_report(
                 continuation_dir / 'partner_catalogue_continue_report.tsv', catalogue_rows,
@@ -5554,10 +5563,7 @@ def cmd_continue_project(args):
                     continuation_dir / 'partner_workbook_continue_report.tsv', workbook_rows,
                 )
                 manifest.add_output(workbook_report, role='partner_workbook_import_report')
-            genome_summary = import_precomputed_genome_results(
-                db, args.genome_results, dry_run=False,
-            )
-            manifest.add_stage('data_reconciliation', 'COMPLETE', detail='cumulative metadata and genome results reconciled')
+            manifest.add_stage('data_reconciliation', 'COMPLETE', detail='cumulative genome registration/evidence and catalogue metadata reconciled')
 
             # If new marker sequences were supplied, process them through the existing
             # Performance Review marker/QC/resequencing pathway first. A subsequent full
@@ -6155,19 +6161,28 @@ def _run_on_staged_database(args, label, work):
 
 
 def cmd_import_genome_results(args):
-    from branchmanager.genome_evidence_import import import_precomputed_genome_results
+    from branchmanager.genome_evidence_import import (
+        import_precomputed_genome_results, write_genome_evidence_report,
+    )
 
     def work(db, root, manifest):
-        manifest.add_input(args.results_tsv, role='precomputed_genome_results')
+        manifest.add_input(args.results_tsv, role='precomputed_genome_results_and_registration')
         result = import_precomputed_genome_results(
-            db, args.results_tsv, dry_run=args.dry_run,
+            db, args.results_tsv, dataset=args.dataset, dry_run=args.dry_run,
         )
-        report_path = root / 'genome_results_import_summary.json'
-        report_path.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
-        manifest.add_output(report_path, role='genome_results_import_summary')
+        audit_rows = result.pop('registration_report', [])
+        report_path = write_genome_evidence_report(
+            root / 'genome_results_registration_and_import_report.tsv', audit_rows,
+        )
+        summary_path = root / 'genome_results_import_summary.json'
+        summary_path.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+        manifest.add_output(report_path, role='genome_results_registration_and_import_report')
+        manifest.add_output(summary_path, role='genome_results_import_summary')
         manifest.add_stage(
-            'precomputed_genome_results_import', 'COMPLETE',
-            detail=f"{result['records']} genome record(s) imported across {len(result['datasets'])} dataset(s)",
+            'genome_only_registration_and_evidence_import', 'COMPLETE',
+            detail=(f"{result['records']} genome record(s): {result['newly_registered']} new isolate(s), "
+                    f"{result['existing_updated']} existing isolate(s) updated; "
+                    f"{result['qc_pass']} QC pass, {result['qc_fail']} QC fail, {result['qc_unknown']} unknown"),
         )
         return result
 
@@ -7439,6 +7454,14 @@ def _cohort_review_application_audit_rows(
     return output
 
 
+def _rewrite_promoted_dashboard_links(dashboard: Path, assessment: Path) -> None:
+    """Rebase assessment URLs in a dashboard copied to a new directory."""
+    assessment_prefix = Path(os.path.relpath(assessment, dashboard.parent)).as_posix().rstrip('/') + '/'
+    content = dashboard.read_text(encoding='utf-8')
+    content = re.sub(r"(?<=[\"'])assessment/", assessment_prefix, content)
+    dashboard.write_text(content, encoding='utf-8')
+
+
 def _cohort_assess(args, root: Path) -> None:
     """Stage 2: validate decisions, build the joint marker set, assess once, publish after integrity checks."""
     import fcntl
@@ -7651,7 +7674,9 @@ def _cohort_assess(args, root: Path) -> None:
                 if nested_dashboard.is_file():
                     release_dashboard = release_dir / 'dashboard'
                     release_dashboard.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(nested_dashboard, release_dashboard / nested_dashboard.name)
+                    promoted_dashboard = release_dashboard / nested_dashboard.name
+                    shutil.copy2(nested_dashboard, promoted_dashboard)
+                    _rewrite_promoted_dashboard_links(promoted_dashboard, release_assessment)
                 # Only mark these stages complete when the promoted artefacts exist.
                 if (release_assessment / 'sequence_assessment.tsv').is_file() and (release_assessment / 'selection_summary.tsv').is_file():
                     try:
@@ -8217,6 +8242,18 @@ def cmd_regenerate_assessment(args):
     # does not update isolate statuses or write an assessment snapshot.
     sequencing_path = assessment_dir / 'sequencing_sets.tsv'
     hierarchy_path = assessment_dir / 'pangenome_hierarchy.tsv'
+    # Rebuilding hierarchy eligibility without the original tree would
+    # silently turn previously assessable groups into ineligible groups.
+    # Fail before writing any outputs unless the caller supplies that tree.
+    if tree_path is None and hierarchy_path.is_file():
+        with hierarchy_path.open('r', encoding='utf-8-sig', newline='') as handle:
+            existing_hierarchy = csv.DictReader(handle, delimiter='\t')
+            if any(str(row.get('PangenomeEligible') or '').strip().casefold() == 'yes'
+                   for row in existing_hierarchy):
+                raise ValueError(
+                    'The existing pangenome hierarchy contains formally assessable groups, but no tree was found. '
+                    'Supply the original Newick tree with --tree; refusing to overwrite eligibility with a tree-less assessment.'
+                )
     _selection_sets.build_sequencing_sets(
         marker_rows, sequencing_path, tree_path=tree_path, db=db,
         pangenome_target=args.pangenome_target, candidate_set_size=args.candidate_set_size,
@@ -8235,7 +8272,7 @@ def cmd_regenerate_assessment(args):
     updated = {str(r.get('id') or r.get('sequence_id') or ''): r for r in marker_rows}
     final_rows = [updated.get(str(r.get('id') or r.get('sequence_id') or ''), r) for r in rows]
     write_sequence_assessment_tsv(source, final_rows)
-    write_selection_summary_tsv(assessment_dir / 'selection_summary.tsv', final_rows)
+    write_selection_summary_tsv(assessment_dir / 'selection_summary.tsv', final_rows, db=db)
     write_baseline_hits_tsv(assessment_dir / 'baseline_hits.tsv', final_rows)
 
     logging.getLogger(__name__).info('[REGENERATE] Read %d assessment rows (%d marker-bearing).', len(rows), len(marker_rows))
@@ -8253,6 +8290,7 @@ def cmd_regenerate_assessment(args):
             novelty_metrics=assessment_dir / 'novelty_metrics.tsv',
             run_manifest=run_dir / 'run_manifest.json',
             genome_assessment=genome_assessment,
+            database=db_path,
         )
         logging.getLogger(__name__).info('[REGENERATE] Rebuilt dashboard: %s', dashboard)
 

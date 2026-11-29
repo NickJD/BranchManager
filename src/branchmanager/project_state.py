@@ -226,7 +226,17 @@ def import_partner_catalogue(db, path: str | Path) -> list[dict]:
         })
         roles[dataset] = {'role': 'candidate'}
     for dataset in sorted({row['dataset'] for row in metadata_rows}):
-        db.upsert_dataset_role(dataset, 'candidate', genomes_available=False)
+        # Catalogue reconciliation must never clear genome availability that
+        # was established by the genome-results import earlier in continuation.
+        existing_role = roles.get(dataset, {})
+        has_genome_records = any(
+            bool(row.get('selected_for_wgs'))
+            for row in metadata_rows if row.get('dataset') == dataset
+        )
+        genomes_available = bool(existing_role.get('genomes_available')) or has_genome_records
+        db.upsert_dataset_role(
+            dataset, 'candidate', genomes_available=genomes_available,
+        )
     if inserts:
         dataset_by_new_id = {row['id']: row['dataset'] for row in metadata_rows}
         grouped_inserts = {}

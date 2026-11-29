@@ -1379,6 +1379,9 @@ def _reference_context(row: dict) -> str:
 
 
 def _genome_coverage(row: dict) -> str:
+    declared = str(row.get('genome_declared_not_validated') or row.get('GenomeStatus') or row.get('genome_status') or '').strip().casefold()
+    if declared in {'true', '1', 'yes', 'genome_declared_not_validated', 'declared_not_validated'}:
+        return 'GENOME DECLARED - NOT VALIDATED'
     if str(row.get('already_sequenced') or '').lower() == 'true':
         return 'CURRENT ISOLATE ALREADY SEQUENCED'
     if str(row.get('selected_for_genome_sequencing') or '').lower() == 'true':
@@ -1503,10 +1506,13 @@ def build_selection_decision(row: dict) -> dict:
         caution.append('GTDB-rank pangenome target already met')
     elif pangenome_gap is not None:
         positive.append(f'{pangenome_gap} genome(s) still required for pangenome target')
-    if project_coverage.startswith('DENSE'):
-        caution.append('dense prior project neighbourhood')
+    # A high-identity cultured-baseline match is decision-critical and must
+    # survive the compact rationale's two-caution limit. Report it before the
+    # less decisive project-neighbourhood density warning.
     if cultured_gap.startswith('SMALL'):
         caution.append('close cultured-baseline match')
+    if project_coverage.startswith('DENSE'):
+        caution.append('dense prior project neighbourhood')
     if cultured_gap.startswith('UNKNOWN') and project_coverage.startswith('UNKNOWN'):
         caution.append('baseline and prior-project comparisons unavailable')
 
@@ -1582,25 +1588,30 @@ def _marker_review_display(row: dict) -> str:
     return status
 
 
-def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str = 'GTDB'):
-    """Write the SAB-facing shortlist of proposed genome-sequencing candidates.
+def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str = 'GTDB', *, db=None):
+    """Write the complete SAB-facing isolate decision table.
 
-    Include all marker-assessed isolates except completely failed QC, isolates
-    already genome-sequenced, and isolates already selected/committed for genome
-    sequencing. Redundant isolates and lower-priority recommendations remain visible
-    to the SAB so the shortlist is a complete decision set rather than only
-    positive recommendations.
+    Every assessed row and every registered partner isolate is retained. This
+    includes isolates with failed or absent marker QC, markerless genome-only
+    registrations, existing genome records and sequencing commitments. These
+    records are explicitly labelled so the SAB can filter them without losing
+    the underlying partner collection inventory. Baseline reference datasets
+    are not partner submissions and are not added to this decision table.
 
-    The summary deliberately exposes the key biological and taxonomic context
-    needed for a decision; detailed classifier and novelty evidence remains in
-    sequence_assessment.tsv.
+    The summary deliberately exposes the key biological, QC and operational
+    context needed for a decision; detailed classifier and novelty evidence
+    remains in ``sequence_assessment.tsv``.
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     headers = [
         'SequenceID',
         'PartnerID',
+        'PartnerIsolateID',
+        'Dataset',
+        'IsolateStatus',
         'HostSpecies',
+        'PartnerTaxon',
         'MWLID',
         'MWLMatchedTaxon',
         'BaselineNearestHit',
@@ -1610,32 +1621,158 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         'Taxonomy_SILVA',
         'Taxonomy_GG2',
         'MarkerQC',
+        'MarkerSequenceStatus',
+        'GenomeStatus',
+        'GenomeID',
+        'GenomeQC',
+        'GenomeGTDBTaxonomy',
+        'SequencingSetRole',
+        'SABEligibility',
         'EvidenceQuality',
         'Recommendation',
         'RecommendationReason',
         'SABDecision',
     ]
-    # Exclude only records with completely failed marker QC, an existing genome,
-    # or a current sequencing commitment. Redundancy is evidence for the SAB, not
-    # a reason to hide an isolate from its decision table.
-    def is_excluded(row, support):
+
+    partner_context = {}
+    if db is not None:
+        with db.connect() as conn:
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'sequences' in tables and 'sequencing_metadata' in tables:
+                genome_join = (
+                    'LEFT JOIN (SELECT sequence_id, COUNT(*) AS genome_count, '
+                    'SUM(CASE WHEN genome_qc_pass=1 THEN 1 ELSE 0 END) AS genome_qc_pass_count, '
+                    'SUM(CASE WHEN genome_qc_pass=0 THEN 1 ELSE 0 END) AS genome_qc_fail_count, '
+                    'MAX(genome_status) AS genome_status, GROUP_CONCAT(genome_id) AS genome_ids, '
+                    'MAX(gtdb_taxonomy) AS genome_gtdb_taxonomy FROM genome_records GROUP BY sequence_id) gr '
+                    'ON gr.sequence_id=s.id'
+                    if 'genome_records' in tables else
+                    'LEFT JOIN (SELECT NULL AS sequence_id, 0 AS genome_count, 0 AS genome_qc_pass_count, '
+                    '0 AS genome_qc_fail_count, NULL AS genome_status, NULL AS genome_ids, '
+                    'NULL AS genome_gtdb_taxonomy) gr ON gr.sequence_id=s.id'
+                )
+                role_join = 'LEFT JOIN dataset_roles dr ON dr.dataset=s.dataset' if 'dataset_roles' in tables else ''
+                role_filter = "AND COALESCE(dr.role, 'candidate') <> 'baseline'" if role_join else ''
+                status_join = 'LEFT JOIN isolate_status ist ON ist.sequence_id=s.id' if 'isolate_status' in tables else ''
+                status_expr = "COALESCE(ist.status, sm.operational_status, '')" if status_join else "COALESCE(sm.operational_status, '')"
+                provenance_join = 'LEFT JOIN sequence_provenance sp ON sp.sequence_id=s.id' if 'sequence_provenance' in tables else ''
+                qc_expr = "COALESCE(sp.marker_qc_class, '')" if provenance_join else "''"
+                query = (
+                    'SELECT s.id, s.dataset, s.sequence, sm.partner_id, sm.selected_for_sequencing, '
+                    'sm.selected_for_wgs, sm.project_metadata_json, ' + status_expr + ', ' + qc_expr + ', '
+                    'COALESCE(gr.genome_count,0), COALESCE(gr.genome_qc_pass_count,0), '
+                    "COALESCE(gr.genome_qc_fail_count,0), COALESCE(gr.genome_status,''), "
+                    "COALESCE(gr.genome_ids,''), COALESCE(gr.genome_gtdb_taxonomy,'') "
+                    'FROM sequences s JOIN sequencing_metadata sm ON sm.id=s.id ' + role_join + ' '
+                    + status_join + ' ' + provenance_join + ' ' + genome_join + ' '
+                    "WHERE TRIM(COALESCE(sm.partner_id,'')) <> '' " + role_filter + ' ORDER BY s.id'
+                )
+                for (sid, dataset, sequence, partner_id, selected, selected_wgs, metadata_json,
+                     isolate_status, qc_class, genome_count, genome_qc_pass_count,
+                     genome_qc_fail_count, genome_status, genome_ids, genome_gtdb_taxonomy) in conn.execute(query):
+                    try:
+                        metadata = json.loads(metadata_json or '{}')
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        metadata = {}
+                    partner_context[str(sid)] = {
+                        'partner_id': str(partner_id or ''),
+                        'partner_own_id': str(metadata.get('partner_own_id') or metadata.get('partner_own_ids') or ''),
+                        'dataset': str(dataset or ''),
+                        'isolate_status': str(isolate_status or ''),
+                        'host_species': str(metadata.get('host_species') or metadata.get('host_species_raw') or ''),
+                        'partner_taxon': str(metadata.get('partner_taxon_raw') or metadata.get('expected_taxon') or ''),
+                        'no_marker_sequence': sequence is None or not str(sequence).strip(),
+                        'marker_qc_class': str(qc_class or ''),
+                        'selected_for_sequencing': bool(selected),
+                        'selected_for_wgs': bool(selected_wgs),
+                        'genome_record_count': int(genome_count or 0),
+                        'genome_qc_pass_count': int(genome_qc_pass_count or 0),
+                        'genome_qc_fail_count': int(genome_qc_fail_count or 0),
+                        'genome_record_status': str(genome_status or ''),
+                        'genome_ids': str(genome_ids or ''),
+                        'genome_gtdb_taxonomy': str(genome_gtdb_taxonomy or ''),
+                    }
+
+    def truthy(value):
+        return str(value or '').strip().casefold() in {'true', '1', 'yes', 'y'}
+
+    def display_value(row, key):
+        value = row.get(key)
+        if value is None or str(value).strip() in {'', 'None', 'nan'}:
+            return 'NA'
+        return value
+
+    def status_fields(row, support):
         qc = str(row.get('marker_qc_class') or '').strip().upper()
-        if qc in {'FAIL_QC', 'FAILED_QC', 'QC_FAIL', 'COMPLETELY_FAILED_QC'}:
-            return True
-        no_sequence = str(row.get('no_marker_sequence') or '').strip().lower() in {'true', '1', 'yes'}
-        if no_sequence:
-            return True
-        decision = str(support.get('decision') or '').strip().upper()
-        if decision == 'ALREADY SEQUENCED':
-            return True
-        if decision == 'ALREADY SELECTED - GENOME PENDING':
-            return True
-        if str(row.get('genome_already_sequenced') or row.get('GenomeAlreadySequenced') or '').strip().lower() in {'true', '1', 'yes'}:
-            return True
-        if str(row.get('already_selected_for_genome_sequencing') or row.get('AlreadySelectedForGenomeSequencing') or '').strip().lower() in {'true', '1', 'yes'}:
-            return True
+        no_sequence = truthy(row.get('no_marker_sequence'))
         role = str(row.get('sequencing_set_role') or '').strip().upper()
-        return role in {'PRIMARY', 'BACKUP', 'DIVERSITY_CANDIDATE', 'ALTERNATE', 'COMMITTED', 'SELECTED'}
+        context = partner_context.get(str(row.get('id') or ''), {})
+        genome_count = int(row.get('genome_record_count') or context.get('genome_record_count') or 0)
+        declared_sequenced = (
+            support.get('decision') == 'ALREADY SEQUENCED'
+            or truthy(row.get('genome_already_sequenced'))
+            or truthy(row.get('GenomeAlreadySequenced'))
+            or truthy(row.get('already_sequenced'))
+            or truthy(context.get('selected_for_wgs'))
+        )
+        genome_declared = truthy(row.get('genome_declared_not_validated')) or (declared_sequenced and genome_count == 0)
+        # With a DB context, only an imported genome_records row is a validated
+        # genome record. Catalogue/workbook declarations remain explicitly
+        # unvalidated until genome QC and GTDB evidence are imported.
+        already_sequenced = genome_count > 0 or (not context and declared_sequenced)
+        already_committed = (
+            support.get('decision') == 'ALREADY SELECTED - GENOME PENDING'
+            or truthy(row.get('already_selected_for_genome_sequencing'))
+            or truthy(row.get('AlreadySelectedForGenomeSequencing'))
+            or (truthy(context.get('selected_for_sequencing')) and not genome_declared)
+            or role in {'COMMITTED', 'SELECTED'}
+        )
+        if no_sequence:
+            marker_status = 'NO_MARKER_SEQUENCE'
+        elif qc in {'FAIL_QC', 'FAILED_QC', 'QC_FAIL', 'COMPLETELY_FAILED_QC'}:
+            marker_status = 'FAILED_QC'
+        elif qc:
+            marker_status = qc
+        else:
+            marker_status = 'QC_NOT_RECORDED'
+
+        if already_sequenced:
+            qc_pass_count = int(context.get('genome_qc_pass_count') or 0)
+            qc_fail_count = int(context.get('genome_qc_fail_count') or 0)
+            genome_status = (
+                'GENOME_QC_MIXED' if qc_pass_count and qc_fail_count else
+                'GENOME_QC_PASSED' if qc_pass_count else
+                'GENOME_QC_FAILED' if qc_fail_count else
+                str(context.get('genome_record_status') or 'GENOME_ALREADY_RECORDED')
+            )
+            eligibility = 'ALREADY_SEQUENCED'
+        elif genome_declared:
+            genome_status = 'GENOME_DECLARED_NOT_VALIDATED'
+            eligibility = 'GENOME_DECLARED_NOT_VALIDATED'
+        elif already_committed:
+            genome_status = 'GENOME_SEQUENCING_COMMITTED'
+            eligibility = 'ALREADY_COMMITTED'
+        elif no_sequence:
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'NO_MARKER_SEQUENCE_REVIEW'
+        elif marker_status == 'FAILED_QC':
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'FAILED_MARKER_QC_REVIEW_ONLY'
+        elif marker_status == 'QC_NOT_RECORDED':
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'QC_STATUS_UNKNOWN_REVIEW'
+        else:
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'AVAILABLE_FOR_SAB_REVIEW'
+        if genome_count:
+            pass_count = int(context.get('genome_qc_pass_count') or 0)
+            fail_count = int(context.get('genome_qc_fail_count') or 0)
+            genome_qc = 'PASS' if pass_count and not fail_count else 'FAIL' if fail_count and not pass_count else 'MIXED' if pass_count and fail_count else 'NOT_RECORDED'
+        elif genome_declared:
+            genome_qc = 'NOT_IMPORTED'
+        else:
+            genome_qc = 'NA'
+        return marker_status, genome_status, role or 'UNASSIGNED', eligibility, already_sequenced, already_committed, genome_qc
 
     decision_order = {
         'PRIORITISE - SET PRIMARY': 0,
@@ -1646,32 +1783,70 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         'SECONDARY CANDIDATE': 4,
         'REVIEW BEFORE SELECTION': 5,
         'REVIEW - PANGENOME BOUNDARY': 6,
+        'ALREADY SEQUENCED': 7,
+        'ALREADY SELECTED - GENOME PENDING': 8,
     }
 
-    def display_value(row, key):
-        value = row.get(key)
-        if value is None or str(value).strip() in {'', 'None', 'nan'}:
-            return 'NA'
-        return value
-
     prepared = []
-    for row in rows:
-        support = build_selection_decision(row)
-        if is_excluded(row, support):
+    merged_rows = []
+    seen_ids = set()
+    for original_row in rows:
+        row = dict(original_row)
+        sid = str(row.get('id') or row.get('sequence_id') or '').strip()
+        if sid:
+            seen_ids.add(sid)
+            context = partner_context.get(sid, {})
+            for key, value in context.items():
+                row.setdefault(key, value)
+        merged_rows.append(row)
+    for sid, context in partner_context.items():
+        if sid in seen_ids:
             continue
-        prepared.append((support, row))
+        placeholder = dict(context)
+        placeholder.update({
+            'id': sid,
+            'marker_qc_class': context.get('marker_qc_class') or ('NO_MARKER_SEQUENCE' if context.get('no_marker_sequence') else 'QC_NOT_RECORDED'),
+            'marker_qc_recommendation': 'RESEQUENCE' if context.get('no_marker_sequence') else 'MANUAL_REVIEW',
+            'marker_qc_reasons': 'no_marker_sequence' if context.get('no_marker_sequence') else 'not_in_marker_assessment',
+            'no_marker_sequence': bool(context.get('no_marker_sequence')),
+            'genome_declared_not_validated': bool(context.get('selected_for_wgs') and not context.get('genome_record_count')),
+        })
+        merged_rows.append(placeholder)
+    for row in merged_rows:
+        support = build_selection_decision(row)
+        marker_status, genome_status, role, eligibility, already_sequenced, already_committed, genome_qc = status_fields(row, support)
+        recommendation = support['decision']
+        reason = support['decision_reason']
+        if eligibility == 'FAILED_MARKER_QC_REVIEW_ONLY':
+            recommendation = 'DO NOT SELECT - MARKER QC FAILED'
+            reason = (reason + '; ' if reason else '') + 'Marker sequence failed QC; retained for completeness and review only.'
+        elif eligibility == 'NO_MARKER_SEQUENCE_REVIEW':
+            recommendation = 'NO MARKER SEQUENCE - REVIEW SEPARATELY'
+            reason = (reason + '; ' if reason else '') + 'No marker sequence is available for marker-based assessment.'
+        elif eligibility == 'GENOME_DECLARED_NOT_VALIDATED':
+            recommendation = 'GENOME DECLARED - QC/GTDB NOT VALIDATED'
+            reason = (reason + '; ' if reason else '') + 'Partner metadata declares a genome, but no imported genome QC/GTDB record is available.'
+        elif already_sequenced:
+            recommendation = 'ALREADY SEQUENCED'
+        elif already_committed:
+            recommendation = 'ALREADY SELECTED - GENOME PENDING'
+        prepared.append((decision_order.get(recommendation, 99), support, row,
+                         marker_status, genome_status, role, eligibility, recommendation, reason, genome_qc))
+
     prepared.sort(key=lambda item: (
-        decision_order.get(item[0]['decision'], 99),
-        str(item[1].get('partner_id', '')),
-        str(item[1].get('id', '')),
+        item[0], str(item[2].get('partner_id', '')), str(item[2].get('id', '')),
     ))
     with open(p, 'w', encoding='utf-8', newline='') as fh:
         fh.write('\t'.join(headers) + '\n')
-        for support, row in prepared:
+        for _, support, row, marker_status, genome_status, role, eligibility, recommendation, reason, genome_qc in prepared:
             values = [
                 display_value(row, 'id'),
                 display_value(row, 'partner_id'),
+                display_value(row, 'partner_own_id'),
+                display_value(row, 'dataset'),
+                display_value(row, 'isolate_status'),
                 display_value(row, 'host_species'),
+                display_value(row, 'partner_taxon'),
                 display_value(row, 'mwl_id'),
                 display_value(row, 'mwl_matched_taxon'),
                 display_value(row, 'nearest_hit'),
@@ -1680,10 +1855,17 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
                 display_value(row, 'alt_tax_NCBI_16S_2026_08'),
                 display_value(row, 'alt_tax_SILVA_144'),
                 display_value(row, 'alt_tax_GG2_2024_09'),
-                display_value(row, 'marker_qc_class') or 'QUALITY_UNVERIFIED',
+                ('NO_MARKER_SEQUENCE' if truthy(row.get('no_marker_sequence')) else display_value(row, 'marker_qc_class')),
+                marker_status,
+                genome_status,
+                display_value(row, 'genome_ids'),
+                genome_qc,
+                display_value(row, 'genome_gtdb_taxonomy'),
+                role,
+                eligibility,
                 support['evidence_quality'],
-                support['decision'],
-                support['decision_reason'],
+                recommendation,
+                reason,
                 '',  # Deliberately blank: the SAB records its decision in this column.
             ]
             safe = [str(value if value is not None else 'NA').replace('\t', ' ').replace('\n', ' ') for value in values]

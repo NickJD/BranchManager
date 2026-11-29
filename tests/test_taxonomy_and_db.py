@@ -21,6 +21,7 @@ if str(SRC) not in sys.path:
 
 from branchmanager.cli import _find_preferred_id_map, _load_partner_metadata_for_run, _load_performance_review_baseline, _marker_replacement_report_row, _merge_identical_marker_provenance, _resolve_mailroom_interview_input, _resolve_reference_inputs, _write_output_explanations, build_parser, cmd_filing_cabinet, cmd_interview, cmd_performance_review
 from branchmanager.db.interface import Database
+from branchmanager import reporting as reporting_module
 from branchmanager import mailroom as mailroom_module
 from branchmanager.pipeline import classify as classify_pipeline
 from branchmanager.pipeline import novelty as novelty_pipeline
@@ -160,6 +161,28 @@ class DatabaseBehaviourTests(unittest.TestCase):
                 rows = dict(conn.execute('SELECT dataset, baseline_tier FROM sequences'))
             self.assertEqual(rows['Hungate'], 'priority')
             self.assertEqual(rows['OtherRumen'], 'secondary')
+
+    def test_genome_results_import_preserves_baseline_dataset_role(self):
+        from branchmanager.genome_evidence_import import import_precomputed_genome_results
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(os.path.join(tmpdir, 'project.sqlite'))
+            db.initialise()
+            db.insert_sequences([('HUN001', 'ACGT')], dataset='Hungate')
+            db.upsert_dataset_role('Hungate', 'baseline', genomes_available=False, baseline_tier='priority')
+            results = Path(tmpdir) / 'genome_results.tsv'
+            results.write_text(
+                'sequence_id\tgenome_id\tgenome_qc_pass\tcompleteness\tcontamination\tgtdb_taxonomy\n'
+                'HUN001\tHUN001_genome\ttrue\t98.0\t1.0\td__Bacteria;p__Bacillota;g__Test;s__Test species\n',
+                encoding='utf-8',
+            )
+            summary = import_precomputed_genome_results(db, results, dataset="Baseline_Genome_Evidence_Import")
+            self.assertEqual(summary['records'], 1)
+            self.assertEqual(db.get_dataset_roles()['Hungate']['role'], 'baseline')
+            self.assertEqual(db.get_dataset_roles()['Hungate']['baseline_tier'], 'priority')
+            self.assertTrue(db.get_dataset_roles()['Hungate']['genomes_available'])
+            genome = db.get_genome_records()[0]
+            self.assertEqual(genome['gtdb_taxonomy'], 'd__Bacteria;p__Bacillota;g__Test;s__Test species')
 
     def test_taxonomy_replace_is_unique_per_dataset(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -3426,12 +3449,15 @@ class OutputHelperTests(unittest.TestCase):
             lines = text.rstrip('\n').splitlines()
             header = lines[0].split('\t')
             self.assertEqual(header, [
-                'SequenceID', 'PartnerID', 'HostSpecies', 'MWLID', 'MWLMatchedTaxon',
-                'BaselineNearestHit', 'BaselineNearestHitGTDBTaxonomy', 'BaselineNearestIdentity',
-                'Taxonomy_NCBI', 'Taxonomy_SILVA', 'Taxonomy_GG2', 'MarkerQC', 'EvidenceQuality',
-                'Recommendation', 'RecommendationReason', 'SABDecision',
+                'SequenceID', 'PartnerID', 'PartnerIsolateID', 'Dataset', 'IsolateStatus',
+                'HostSpecies', 'PartnerTaxon', 'MWLID', 'MWLMatchedTaxon', 'BaselineNearestHit',
+                'BaselineNearestHitGTDBTaxonomy', 'BaselineNearestIdentity',
+                'Taxonomy_NCBI', 'Taxonomy_SILVA', 'Taxonomy_GG2', 'MarkerQC',
+                'MarkerSequenceStatus', 'GenomeStatus', 'GenomeID', 'GenomeQC', 'GenomeGTDBTaxonomy',
+                'SequencingSetRole', 'SABEligibility', 'EvidenceQuality', 'Recommendation',
+                'RecommendationReason', 'SABDecision',
             ])
-            self.assertEqual(len(header), 16)
+            self.assertEqual(len(header), 27)
             self.assertNotIn('MWLRole', header)
             self.assertEqual(len(lines), 3, 'redundant and lower-priority assessed isolates must remain in the SAB table')
             self.assertNotIn('Alternative hydrogen sink', lines[1])
@@ -3445,7 +3471,7 @@ class OutputHelperTests(unittest.TestCase):
             self.assertNotIn('SequencingSetID', lines[0])
             self.assertNotIn('LocalTreeFigure', lines[0])
 
-    def test_selection_summary_includes_redundant_and_lower_priority_but_excludes_failed_and_committed(self):
+    def test_selection_summary_retains_every_isolate_and_labels_qc_and_genome_status(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out = Path(tmpdir) / 'selection_summary.tsv'
             rows = [
@@ -3460,13 +3486,87 @@ class OutputHelperTests(unittest.TestCase):
                 {'id': 'SEQ_DONE', 'partner_id': 'QUB', 'marker_qc_class': 'PASS_HIGH_CONFIDENCE',
                  'genome_already_sequenced': 'True'},
                 {'id': 'COMMITTED', 'partner_id': 'QUB', 'marker_qc_class': 'PASS_HIGH_CONFIDENCE',
-                 'sequencing_set_role': 'PRIMARY'},
+                 'sequencing_set_role': 'COMMITTED'},
+                {'id': 'NO_MARKER', 'partner_id': 'AU', 'no_marker_sequence': 'True'},
             ]
             write_selection_summary_tsv(out, rows)
-            lines = out.read_text().splitlines()
-            ids = {line.split('\t')[0] for line in lines[1:]}
-            self.assertEqual(ids, {'REDUNDANT', 'LOW_PRIORITY'})
+            with out.open(encoding='utf-8', newline='') as handle:
+                data = list(csv.DictReader(handle, delimiter='\t'))
+            self.assertEqual({row['SequenceID'] for row in data},
+                             {'REDUNDANT', 'LOW_PRIORITY', 'FAILED', 'SEQ_DONE', 'COMMITTED', 'NO_MARKER'})
+            by_id = {row['SequenceID']: row for row in data}
+            self.assertEqual(by_id['FAILED']['MarkerQC'], 'FAIL_QC')
+            self.assertEqual(by_id['FAILED']['SABEligibility'], 'FAILED_MARKER_QC_REVIEW_ONLY')
+            self.assertEqual(by_id['FAILED']['Recommendation'], 'DO NOT SELECT - MARKER QC FAILED')
+            self.assertEqual(by_id['SEQ_DONE']['GenomeStatus'], 'GENOME_ALREADY_RECORDED')
+            self.assertEqual(by_id['SEQ_DONE']['SABEligibility'], 'ALREADY_SEQUENCED')
+            self.assertEqual(by_id['COMMITTED']['SABEligibility'], 'ALREADY_COMMITTED')
+            self.assertEqual(by_id['NO_MARKER']['MarkerSequenceStatus'], 'NO_MARKER_SEQUENCE')
+            self.assertEqual(by_id['NO_MARKER']['SABEligibility'], 'NO_MARKER_SEQUENCE_REVIEW')
 
+    def test_selection_summary_adds_registered_markerless_and_genome_only_partner_records(self):
+        from branchmanager.db.interface import Database
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(str(Path(tmpdir) / 'project.sqlite'))
+            db.initialise()
+            with db.connect() as conn:
+                conn.executemany(
+                    'INSERT INTO sequences (id, sequence, length, dataset) VALUES (?, ?, ?, ?)',
+                    [('MARKERLESS', None, None, 'Partner_A'),
+                     ('GENOME_ONLY', None, None, 'Genome_Only'),
+                     ('GENOME_IMPORTED', 'ACGT', 4, 'Partner_A'),
+                     ('BASELINE', 'ACGT', 4, 'Hungate')],
+                )
+                conn.executemany(
+                    'INSERT INTO dataset_roles (dataset, role, genomes_available, baseline_tier) VALUES (?, ?, ?, ?)',
+                    [('Partner_A', 'candidate', 0, None),
+                     ('Genome_Only', 'candidate', 0, None),
+                     ('Hungate', 'baseline', 0, 'priority')],
+                )
+                conn.executemany(
+                    'INSERT INTO sequencing_metadata '
+                    '(id, partner_id, dataset, selected_for_sequencing, selected_for_wgs, project_metadata_json) '
+                    'VALUES (?, ?, ?, ?, ?, ?)',
+                    [('MARKERLESS', 'Partner_A', 'Partner_A', 0, 0, '{"partner_own_id":"PA-01"}'),
+                     ('GENOME_ONLY', 'Partner_B', 'Genome_Only', 1, 1, '{"partner_own_id":"PB-02"}'),
+                     ('GENOME_IMPORTED', 'Partner_A', 'Partner_A', 0, 1, '{"partner_own_id":"PA-03"}')],
+                )
+                conn.execute(
+                    'INSERT INTO genome_records '
+                    '(genome_id, sequence_id, genome_status, genome_qc_pass, completeness, contamination, gtdb_taxonomy) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    ('GCF_000001.1', 'GENOME_IMPORTED', 'SEQUENCED', 1, 98.5, 1.2,
+                     'd__Bacteria;p__Bacillota;c__Clostridia'),
+                )
+            out = Path(tmpdir) / 'selection_summary.tsv'
+            write_selection_summary_tsv(out, [], db=db)
+            with out.open(encoding='utf-8', newline='') as handle:
+                data = {row['SequenceID']: row for row in csv.DictReader(handle, delimiter='\t')}
+            self.assertEqual(set(data), {'MARKERLESS', 'GENOME_ONLY', 'GENOME_IMPORTED'})
+            self.assertEqual(data['MARKERLESS']['PartnerIsolateID'], 'PA-01')
+            self.assertEqual(data['MARKERLESS']['MarkerSequenceStatus'], 'NO_MARKER_SEQUENCE')
+            self.assertEqual(data['GENOME_ONLY']['GenomeStatus'], 'GENOME_DECLARED_NOT_VALIDATED')
+            self.assertEqual(data['GENOME_ONLY']['SABEligibility'], 'GENOME_DECLARED_NOT_VALIDATED')
+            self.assertEqual(data['GENOME_IMPORTED']['GenomeStatus'], 'GENOME_QC_PASSED')
+            self.assertEqual(data['GENOME_IMPORTED']['GenomeQC'], 'PASS')
+            self.assertEqual(data['GENOME_IMPORTED']['GenomeID'], 'GCF_000001.1')
+            self.assertIn('Bacillota', data['GENOME_IMPORTED']['GenomeGTDBTaxonomy'])
+
+    def test_selection_reason_prioritises_close_baseline_match_over_dense_project_warning(self):
+        decision = build_selection_decision({
+            'mwl_match': 'Yes', 'mwl_matched_rank': 'family',
+            'mwl_matched_taxon': 'Coprobacillaceae',
+            'nearest_identity': '99.50', 'density_source': 'cultured_project:Hungate,Rumen_Isolates',
+            'project_nearest_identity': '99.90', 'project_matches_ge_97': '36',
+            'project_density_source': 'project_collection',
+            'reference_nearest_identity': '89.10', 'reference_density_source': 'reference_fasta',
+            'evidence_quality': 'LOW', 'selected_for_genome_sequencing': 'False',
+            'already_sequenced': 'False', 'placement_flags': '',
+        })
+        reason = decision['decision_reason']
+        self.assertIn('close cultured-baseline match', reason)
+        self.assertIn('divergent from external reference (89.10%)', reason)
+        self.assertNotIn('dense prior project neighbourhood', reason)
 
     def test_selection_decision_does_not_treat_related_available_genome_as_duplicate(self):
         decision = build_selection_decision({
@@ -4377,6 +4477,247 @@ class OutputHelperTests(unittest.TestCase):
             self.assertIn('A,A,True', cluster_text)
             self.assertIn('A,B,False', cluster_text)
             self.assertIn('C,C,True', cluster_text)
+
+
+class ReportingAndBaselineMarkerRegressionTests(unittest.TestCase):
+    def test_baseline_lineage_matching_checks_ancestors_not_descendants(self):
+        candidate = parse_taxon_string(
+            'd__Bacteria;p__Bacillota;c__Clostridia;o__OrderA;f__FamilyA;g__Shared;s__Candidate species'
+        )
+        same_genus_different_species = parse_taxon_string(
+            'd__Bacteria;p__Bacillota;c__Clostridia;o__OrderA;f__FamilyA;g__Shared;s__Different species'
+        )
+        conflicting_parent = parse_taxon_string(
+            'd__Bacteria;p__Bacillota;c__Clostridia;o__OrderA;f__FamilyB;g__Shared;s__Other species'
+        )
+        self.assertTrue(selection_sets_pipeline._baseline_lineage_matches(
+            candidate, same_genus_different_species, 'g'
+        ))
+        self.assertFalse(selection_sets_pipeline._baseline_lineage_matches(
+            candidate, conflicting_parent, 'g'
+        ))
+
+    def test_declared_genome_is_not_a_validated_genome_commitment(self):
+        declared = {
+            'already_sequenced': 'true',
+            'genome_status': 'GENOME_DECLARED_NOT_VALIDATED',
+            'genome_id': '', 'genome_qc_pass': '',
+        }
+        self.assertFalse(selection_sets_pipeline._available(declared))
+        self.assertFalse(selection_sets_pipeline._committed(declared))
+        selected_pending = {'selected_for_genome_sequencing': 'true'}
+        self.assertTrue(selection_sets_pipeline._committed(selected_pending))
+        validated = {'genome_id': 'GCA_TEST.1', 'genome_qc_pass': 'true'}
+        self.assertTrue(selection_sets_pipeline._available(validated))
+        self.assertTrue(selection_sets_pipeline._committed(validated))
+
+    def test_dashboard_uses_partner_id_not_registration_dataset_label(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('AAFC_0001', 'A' * 1000)], dataset='RumenGateway_Genome_Only')
+            db.upsert_sequencing_metadata([{
+                'id': 'AAFC_0001', 'partner_id': 'AAFC',
+                'dataset': 'RumenGateway_Genome_Only', 'selected_for_wgs': True,
+                'project_metadata_json': json.dumps({'partner_own_id': 'LRC032'}),
+            }])
+            _states, _genomes, _identity, registered = reporting_module._read_dashboard_database(db.path)
+            row = next(item for item in registered if item['sequence_id'] == 'AAFC_0001')
+            self.assertEqual(row['partner_id'], 'AAFC')
+            self.assertTrue(row['declared_genome'])
+            self.assertFalse(row['sequenced'])
+
+    def test_genome_exports_use_partner_id_not_registration_dataset(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('AAFC_0001', 'A' * 1000)], dataset='RumenGateway_Genome_Only')
+            db.upsert_sequencing_metadata([{
+                'id': 'AAFC_0001', 'partner_id': 'AAFC',
+                'dataset': 'RumenGateway_Genome_Only',
+            }])
+            db.upsert_genome_records([{
+                'sequence_id': 'AAFC_0001', 'genome_id': 'GCA_TEST.1',
+                'genome_qc_pass': True,
+                'gtdb_taxonomy': 'd__Bacteria;p__Bacillota;g__Test;s__Test species',
+            }])
+            export_path = Path(tmpdir) / 'genome_collection.tsv'
+            reporting_module.write_genome_collection_assessment(db, export_path)
+            exported = list(csv.DictReader(export_path.open(), delimiter='\t'))
+            self.assertEqual(exported[0]['partner_id'], 'AAFC')
+            _states, genomes, _identity, _registered = reporting_module._read_dashboard_database(db.path)
+            self.assertEqual(genomes[0]['partner_id'], 'AAFC')
+
+    def test_dashboard_tree_figure_is_relative_to_dashboard_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            assessment = root / 'assessment'
+            dashboard = root / 'dashboard'
+            (assessment / 'neighbourhoods').mkdir(parents=True)
+            dashboard.mkdir()
+            figure = assessment / 'neighbourhoods' / 'clade_001.png'
+            figure.write_bytes(b'png')
+            href = reporting_module._dashboard_local_tree_href(
+                'assessment/neighbourhoods/clade_001.png', assessment, dashboard,
+            )
+            self.assertEqual(href, '../assessment/neighbourhoods/clade_001.png')
+
+    def test_partial_baseline_lineage_contributes_at_supported_rank(self):
+        candidate_taxonomy = ('d__Bacteria;p__Bacillota;c__Clostridia;'
+                              'o__Oscillospirales;f__Ruminococcaceae;'
+                              'g__CandidateGenus;s__Candidate species')
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('HUN_FAMILY', 'A' * 1000)], dataset='Hungate')
+            db.upsert_dataset_role('Hungate', 'baseline', genomes_available=False, baseline_tier='priority')
+            db.insert_taxonomy([('HUN_FAMILY', 'f__Ruminococcaceae', 0.99, 'Hungate')])
+            rows = [{
+                'id': 'CAND001', 'gtdb_taxonomy': candidate_taxonomy,
+                'taxonomy': candidate_taxonomy, 'gtdb_assignment_status': 'CONFIDENT',
+                'local_neighbourhood_figure': 'no_tree_context',
+            }]
+            output = selection_sets_pipeline.write_pangenome_hierarchy_tsv(
+                rows, Path(tmpdir) / 'hierarchy.tsv', db=db,
+            )
+            result = list(csv.DictReader(open(output), delimiter='\t'))
+            family = next(row for row in result if row['PangenomeRank'] == 'FAMILY'
+                          and row['PangenomeTaxon'] == 'Ruminococcaceae')
+            genus = next(row for row in result if row['PangenomeRank'] == 'GENUS'
+                         and row['PangenomeTaxon'] == 'CandidateGenus')
+            self.assertEqual(family['BaselineMarkerCount'], '1')
+            self.assertEqual(genus['BaselineMarkerCount'], '0')
+            self.assertEqual(family['CommittedGenomeCount'], '0')
+
+    def test_baseline_marker_leaf_participates_in_tree_conflict_validation(self):
+        candidate_taxonomy = 'd__Bacteria;p__Bacillota;f__FamilyA;g__Candidate;s__Candidate species'
+        marker_taxonomy = 'd__Bacteria;p__Bacillota;f__FamilyA;g__Conflicting;s__Conflicting species'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('HUN_TREE', 'A' * 1000)], dataset='Hungate')
+            db.upsert_dataset_role('Hungate', 'baseline', genomes_available=False, baseline_tier='priority')
+            db.insert_taxonomy([('HUN_TREE', marker_taxonomy, 0.99, 'Hungate')])
+            tree = Path(tmpdir) / 'tree.nwk'
+            tree.write_text('((CAND_TREE:0.1,(HUN_TREE:0.1,CAND_TREE_2:0.1):0.1):0.1,OTHER_TREE:0.1);')
+            candidate = {'id': 'CAND_TREE', 'gtdb_taxonomy': candidate_taxonomy,
+                         'gtdb_assignment_status': 'CONFIDENT', 'in_tree': 'Yes',
+                         'cluster_representative': 'self'}
+            candidate_2 = {'id': 'CAND_TREE_2', 'gtdb_taxonomy': candidate_taxonomy,
+                           'gtdb_assignment_status': 'CONFIDENT', 'in_tree': 'Yes',
+                           'cluster_representative': 'self'}
+            context = selection_sets_pipeline._tree_reference_rows(db, tree, [candidate, candidate_2])
+            self.assertEqual(len(context), 1)
+            self.assertEqual(context[0]['_tree_taxonomy_source'], 'BASELINE_MARKER')
+            self.assertEqual(
+                selection_sets_pipeline._pangenome_lineage(context[0]).get('g'), 'Conflicting'
+            )
+            agrees, reason = selection_sets_pipeline._tree_taxon_clade_agrees(
+                tree, [candidate, candidate_2], [candidate, candidate_2] + context, 'g', 'Candidate',
+            )
+            self.assertFalse(agrees)
+            self.assertIn('Conflicting', reason)
+
+    def test_pangenome_separates_validated_selected_and_declared_genomes(self):
+        taxonomy = 'd__Bacteria;p__Bacillota;g__StateTest;s__StateTest species'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('DECLARED', 'A' * 1000), ('PENDING', 'A' * 1000)], dataset='QUB')
+            rows = [
+                {'id': 'DECLARED', 'gtdb_taxonomy': taxonomy, 'taxonomy': taxonomy,
+                 'gtdb_assignment_status': 'CONFIDENT', 'already_sequenced': 'true',
+                 'genome_status': 'GENOME_DECLARED_NOT_VALIDATED', 'genome_id': '',
+                 'genome_qc_pass': '', 'local_neighbourhood_figure': 'no_tree_context'},
+                {'id': 'PENDING', 'gtdb_taxonomy': taxonomy, 'taxonomy': taxonomy,
+                 'gtdb_assignment_status': 'CONFIDENT', 'selected_for_genome_sequencing': 'true',
+                 'genome_status': 'GENOME_SEQUENCING_COMMITTED', 'genome_id': '',
+                 'genome_qc_pass': '', 'local_neighbourhood_figure': 'no_tree_context'},
+            ]
+            output = selection_sets_pipeline.write_pangenome_hierarchy_tsv(
+                rows, Path(tmpdir) / 'hierarchy.tsv', db=db,
+            )
+            result = list(csv.DictReader(open(output), delimiter='\t'))
+            genus = next(row for row in result if row['PangenomeRank'] == 'GENUS')
+            self.assertEqual(genus['CommittedGenomeCount'], '1')
+            self.assertEqual(genus['ValidatedGenomeCount'], '0')
+            self.assertEqual(genus['SelectedPendingGenomeCount'], '1')
+            self.assertEqual(genus['DeclaredUnvalidatedGenomeCount'], '1')
+            self.assertEqual(genus['CommittedGenomeIDs'], 'PENDING')
+
+    def test_database_wgs_declaration_overrides_legacy_assessment_flags(self):
+        taxonomy = 'd__Bacteria;p__Bacillota;g__DatabaseState;s__DatabaseState species'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('DECLARED_DB', 'A' * 1000), ('PENDING_DB', 'A' * 1000)], dataset='QUB')
+            db.upsert_sequencing_metadata([
+                {'id': 'DECLARED_DB', 'partner_id': 'QUB', 'dataset': 'QUB',
+                 'selected_for_sequencing': True, 'selected_for_wgs': True},
+                {'id': 'PENDING_DB', 'partner_id': 'QUB', 'dataset': 'QUB',
+                 'selected_for_sequencing': True, 'selected_for_wgs': False},
+            ])
+            rows = [
+                {'id': 'DECLARED_DB', 'gtdb_taxonomy': taxonomy, 'taxonomy': taxonomy,
+                 'gtdb_assignment_status': 'CONFIDENT', 'already_sequenced': 'true',
+                 'selected_for_genome_sequencing': 'true', 'sequencing_set_role': 'SEQUENCED',
+                 'local_neighbourhood_figure': 'no_tree_context'},
+                {'id': 'PENDING_DB', 'gtdb_taxonomy': taxonomy, 'taxonomy': taxonomy,
+                 'gtdb_assignment_status': 'CONFIDENT', 'already_sequenced': 'false',
+                 'selected_for_genome_sequencing': 'true', 'sequencing_set_role': 'COMMITTED',
+                 'local_neighbourhood_figure': 'no_tree_context'},
+            ]
+            output = selection_sets_pipeline.write_pangenome_hierarchy_tsv(
+                rows, Path(tmpdir) / 'hierarchy.tsv', db=db,
+            )
+            result = list(csv.DictReader(open(output), delimiter='\t'))
+            genus = next(row for row in result if row['PangenomeRank'] == 'GENUS')
+            self.assertEqual(genus['CommittedGenomeCount'], '1')
+            self.assertEqual(genus['ValidatedGenomeCount'], '0')
+            self.assertEqual(genus['SelectedPendingGenomeCount'], '1')
+            self.assertEqual(genus['DeclaredUnvalidatedGenomeCount'], '1')
+            self.assertEqual(genus['CommittedGenomeIDs'], 'PENDING_DB')
+
+    def test_baseline_only_taxon_gets_hierarchy_rows_without_genome_capture(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('HUN_ONLY', 'A' * 1000)], dataset='Hungate')
+            db.upsert_dataset_role('Hungate', 'baseline', genomes_available=False, baseline_tier='priority')
+            db.insert_taxonomy([('HUN_ONLY', 'f__BaselineOnlyFamily', 0.99, 'Hungate')])
+            output = selection_sets_pipeline.write_pangenome_hierarchy_tsv(
+                [], Path(tmpdir) / 'hierarchy.tsv', db=db,
+            )
+            result = list(csv.DictReader(open(output), delimiter='\t'))
+            family = next(row for row in result if row['PangenomeRank'] == 'FAMILY')
+            self.assertEqual(family['PangenomeTaxon'], 'BaselineOnlyFamily')
+            self.assertEqual(family['CandidateCount'], '0')
+            self.assertEqual(family['BaselineMarkerCount'], '1')
+            self.assertEqual(family['CommittedGenomeCount'], '0')
+            self.assertEqual(family['PangenomeEligible'], 'No')
+
+    def test_baseline_16s_records_are_reported_separately_from_genome_counts(self):
+        taxonomy = 'd__Bacteria;p__Bacillota;c__Clostridia;o__Oscillospirales;f__Ruminococcaceae;g__Anchor;s__Anchor species'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / 'project.sqlite')
+            db.initialise()
+            db.insert_sequences([('HUN001', 'A' * 1000)], dataset='Hungate')
+            db.upsert_dataset_role('Hungate', 'baseline', genomes_available=True, baseline_tier='priority')
+            db.insert_taxonomy([('HUN001', taxonomy, 0.99, 'Hungate')])
+            rows = [{
+                'id': 'CAND001', 'gtdb_taxonomy': taxonomy, 'taxonomy': taxonomy,
+                'gtdb_assignment_status': 'CONFIDENT', 'local_neighbourhood_figure': 'no_tree_context',
+            }]
+            with tempfile.TemporaryDirectory() as outdir:
+                output = selection_sets_pipeline.write_pangenome_hierarchy_tsv(
+                    rows, Path(outdir) / 'pangenome_hierarchy.tsv', db=db,
+                )
+                result = list(csv.DictReader(open(output), delimiter='\t'))
+            genus = next(row for row in result if row['PangenomeRank'] == 'GENUS')
+            self.assertEqual(genus['BaselineMarkerCount'], '1')
+            self.assertEqual(genus['HungateBaselineMarkers'], '1')
+            self.assertEqual(genus['CommittedGenomeCount'], '0')
+            self.assertEqual(genus['PangenomeTarget'], 'NA')
 
 
 if __name__ == '__main__':
