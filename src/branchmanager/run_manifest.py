@@ -149,6 +149,18 @@ def git_revision(start: str | Path) -> str:
         return ''
 
 
+def git_worktree_dirty(start: str | Path) -> bool | None:
+    """Return whether tracked/untracked worktree changes exist; None if not a Git checkout."""
+    try:
+        result = subprocess.run(
+            ['git', '-C', str(Path(start).resolve()), 'status', '--porcelain'],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        return bool(result.stdout.strip()) if result.returncode == 0 else None
+    except Exception:
+        return None
+
+
 class RunManifest:
     """Incrementally persist a run's state, inputs, tools, stages, and outputs."""
 
@@ -174,6 +186,7 @@ class RunManifest:
             'completed_at': '',
             'branchmanager_version': __version__,
             'git_revision': git_revision(project_root or Path(__file__).parents[2]),
+            'git_worktree_dirty': git_worktree_dirty(project_root or Path(__file__).parents[2]),
             'command': list(argv if argv is not None else sys.argv),
             'environment': {
                 'python': sys.version.replace('\n', ' '),
@@ -272,7 +285,7 @@ class RunManifest:
         rows = [('Field', 'Value')]
         for key in (
             'schema_version', 'workflow_version', 'workflow', 'stage_label', 'status', 'started_at', 'completed_at',
-            'branchmanager_version', 'git_revision', 'error',
+            'branchmanager_version', 'git_revision', 'git_worktree_dirty', 'error',
         ):
             rows.append((key, self.data.get(key, '')))
         database_identity = self.data.get('database_identity') or {}

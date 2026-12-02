@@ -336,60 +336,217 @@ def _parse_qc_pass(value: str, *, row_number: int) -> bool | None:
     )
 
 
-def import_precomputed_genome_results(db, results_tsv: str | Path, *, dry_run: bool = False) -> dict:
-    """Import a per-isolate genome QC/GTDB summary TSV without marker evidence."""
+def import_precomputed_genome_results(
+    db, results_tsv: str | Path, *, dataset: str, dry_run: bool = False,
+) -> dict:
+    """Register new genome-only partner isolates and import their genome evidence.
+
+    The results TSV is authoritative for both isolate registration and genome
+    QC/GTDB evidence. Existing isolates retain their current dataset and
+    sequencing commitments; only previously unknown isolates are assigned to
+    ``dataset``.
+    """
     source = Path(results_tsv).expanduser().resolve()
+    dataset = str(dataset or "").strip()
+    if not dataset:
+        raise ValueError("A non-empty candidate --dataset is required")
     rows = _read_table(source)
     if not rows:
         raise ValueError(f"No genome result rows found in {source}")
-    known = set(db.get_all_ids())
-    dataset_by_id = {}
+
+    sequence_info = {}
     with db.connect() as conn:
-        dataset_by_id = {str(sid): str(dataset or '') for sid, dataset in conn.execute(
-            "SELECT id, dataset FROM sequences"
-        )}
-    prepared, missing, seen = [], [], set()
+        sequence_info = {
+            str(sid): {"dataset": str(ds or ""), "sequence": str(seq or "")}
+            for sid, ds, seq in conn.execute(
+                "SELECT id, dataset, sequence FROM sequences"
+            )
+        }
+        existing_genomes = {
+            str(gid): str(sid)
+            for gid, sid in conn.execute(
+                "SELECT genome_id, sequence_id FROM genome_records"
+            )
+        }
+
+    metadata_by_id = db.get_sequencing_metadata_for_ids()
+    dataset_roles = db.get_dataset_roles()
+    if dataset_roles.get(dataset, {}).get("role") == "baseline":
+        raise ValueError(
+            f"Dataset {dataset!r} is registered as a baseline; "
+            "new genome-only partner isolates require a candidate dataset"
+        )
+
+    prepared, registration_report = [], []
+    seen_sequence_ids, seen_genome_ids = set(), set()
+    new_sequences, metadata_upserts, status_updates = [], [], []
+
     for row_number, row in enumerate(rows, start=2):
-        sid = _get(row, "sequence_id")
-        genome_id = _get(row, "genome_id", "accession") or sid
-        if not sid or not genome_id:
-            continue
-        if sid not in known:
-            missing.append(sid)
-            continue
-        if genome_id in seen:
+        supplied_sid = _get(row, "sequence_id")
+        supplied_partner = _get(row, "partner_id")
+        genome_id = _get(row, "genome_id", "accession") or supplied_sid
+        if not supplied_sid or not genome_id:
+            raise ValueError(
+                f"Genome results row {row_number} requires sequence_id and genome_id"
+            )
+
+        sid = db.resolve_sequence_id(supplied_sid) or supplied_sid
+        if sid in seen_sequence_ids:
+            raise ValueError(f"Duplicate sequence_id in genome results: {supplied_sid}")
+        seen_sequence_ids.add(sid)
+        if genome_id in seen_genome_ids:
             raise ValueError(f"Duplicate genome_id in genome results: {genome_id}")
-        seen.add(genome_id)
+        seen_genome_ids.add(genome_id)
+
+        existing_sequence = sequence_info.get(sid)
+        existing_metadata = metadata_by_id.get(sid, {})
+        existing_partner = str(existing_metadata.get("partner_id") or "").strip()
+        if not supplied_partner:
+            supplied_partner = existing_partner
+        if not supplied_partner and existing_sequence is None:
+            raise ValueError(
+                f"Genome results row {row_number} requires partner_id for new isolate {sid}"
+            )
+        existing_dataset = str(
+            existing_metadata.get("dataset")
+            or (existing_sequence or {}).get("dataset")
+            or ""
+        ).strip()
+        if existing_partner and supplied_partner and existing_partner.casefold() != supplied_partner.casefold():
+            raise ValueError(
+                f"{sid} partner mismatch: file says {supplied_partner!r}, "
+                f"registered metadata says {existing_partner!r}"
+            )
+
+        owner = existing_genomes.get(genome_id)
+        if owner and owner != sid:
+            raise ValueError(
+                f"Genome ID {genome_id!r} is already assigned to sequence {owner!r}, "
+                f"not {sid!r}"
+            )
+
+        is_new = existing_sequence is None
+        if is_new:
+            new_sequences.append((sid, ""))
+            assigned_dataset = dataset
+        else:
+            # Existing baseline and candidate collections are not reassigned
+            # during a cumulative genome-results import.
+            assigned_dataset = existing_dataset or (existing_sequence or {}).get("dataset") or dataset
+
         qc_pass = _parse_qc_pass(_get(row, "genome_qc_pass"), row_number=row_number)
         default_status = (
             "GENOME_QC_PASSED" if qc_pass is True else
-            "GENOME_QC_FAILED" if qc_pass is False else
-            "SEQUENCED"
+            "GENOME_QC_FAILED" if qc_pass is False else "SEQUENCED"
         )
-        prepared.append({
-            "sequence_id": sid, "genome_id": genome_id,
-            "genome_status": _get(row, "genome_status") or default_status,
+        status = _get(row, "genome_status") or default_status
+        status_key = re.sub(r"[^a-z0-9]+", "_", str(status).strip().casefold()).strip("_")
+        status_pass = status_key in {"genome_qc_passed", "qc_passed", "passed", "pass"}
+        status_fail = status_key in {"genome_qc_failed", "qc_failed", "failed", "fail"}
+        status_unvalidated = status_key in {
+            "genome_declared_not_validated", "declared_not_validated", "not_imported",
+        }
+        if qc_pass is True and (status_fail or status_unvalidated):
+            raise ValueError(
+                f"Conflicting genome_status/genome_qc_pass on TSV row {row_number}: "
+                f"status={status!r}, genome_qc_pass=true"
+            )
+        if qc_pass is False and (status_pass or status_unvalidated):
+            raise ValueError(
+                f"Conflicting genome_status/genome_qc_pass on TSV row {row_number}: "
+                f"status={status!r}, genome_qc_pass=false"
+            )
+        if status_unvalidated and qc_pass is not None:
+            raise ValueError(
+                f"A declared-but-unvalidated genome cannot have a resolved QC flag (TSV row {row_number})."
+            )
+        completeness = _number(_get(row, "completeness"))
+        contamination = _number(_get(row, "contamination"))
+        taxonomy = _get(row, "gtdb_taxonomy")
+        ani_cluster = _get(row, "ani_cluster")
+        genome_path = _get(row, "genome_path")
+        notes = _get(row, "notes")
+
+        project_metadata = dict(existing_metadata.get("project_metadata") or {})
+        project_metadata.update({
+            "registration_type": project_metadata.get("registration_type")
+                or ("genome_only_partner_isolate" if is_new else "existing_partner_isolate"),
+            "genome_results_source": str(source),
+            "genome_results_source_row": row_number,
+            "genome_available": True,
+            "genome_qc_status": status,
             "genome_qc_pass": qc_pass,
-            "completeness": _number(_get(row, "completeness")),
-            "contamination": _number(_get(row, "contamination")),
-            "gtdb_taxonomy": _get(row, "gtdb_taxonomy"),
-            "ani_cluster": _get(row, "ani_cluster"),
-            "genome_path": _get(row, "genome_path"),
-            "notes": _get(row, "notes"),
-            "source_file": str(source),
+            "genome_id": genome_id,
+            "genome_path": genome_path,
+            "genome_gtdb_taxonomy": taxonomy,
         })
-    if missing:
-        raise ValueError("Genome results contain unregistered sequence IDs: " + ", ".join(missing[:15]))
+        if existing_metadata or supplied_partner:
+            metadata_upserts.append({
+                "id": sid,
+                "partner_id": existing_partner or supplied_partner,
+                "dataset": assigned_dataset,
+                "selected_for_sequencing": existing_metadata.get("selected_for_sequencing", False),
+                "selected_for_wgs": True,
+                "source_id": existing_metadata.get("source_id") or supplied_sid,
+                "source_file": existing_metadata.get("source_file") or str(source),
+                "raw_selected_value": existing_metadata.get("raw_selected_value") or "",
+                "raw_commitment_value": existing_metadata.get("raw_commitment_value") or "",
+                "project_metadata": project_metadata,
+            })
+        prepared.append({
+            "sequence_id": sid, "genome_id": genome_id, "dataset": assigned_dataset,
+            "genome_status": status, "genome_qc_pass": qc_pass,
+            "completeness": completeness, "contamination": contamination,
+            "gtdb_taxonomy": taxonomy, "ani_cluster": ani_cluster,
+            "genome_path": genome_path, "notes": notes, "source_file": str(source),
+        })
+        status_updates.append((sid, status, notes))
+        registration_report.append({
+            "source_row": row_number, "sequence_id": sid,
+            "partner_id": supplied_partner, "genome_id": genome_id,
+            "dataset": assigned_dataset,
+            "registration_result": "NEW_ISOLATE" if is_new else "EXISTING_ISOLATE",
+            "genome_result": "DRY_RUN_READY" if dry_run else "IMPORTED",
+            "genome_qc_pass": "" if qc_pass is None else ("yes" if qc_pass else "no"),
+            "completeness": "" if completeness is None else completeness,
+            "contamination": "" if contamination is None else contamination,
+            "gtdb_taxonomy": taxonomy,
+            "detail": "new genome-only isolate" if is_new else "existing isolate; dataset preserved",
+        })
+
     if not prepared:
         raise ValueError(f"No valid genome rows found in {source}")
+
     if not dry_run:
+        if new_sequences:
+            db.upsert_dataset_role(dataset, "candidate", genomes_available=False)
+            db.insert_sequences(new_sequences, dataset=dataset)
+        db.upsert_sequencing_metadata(metadata_upserts)
         db.upsert_genome_records(prepared)
-        for dataset in sorted({dataset_by_id.get(row["sequence_id"], "") for row in prepared} - {""}):
-            db.upsert_dataset_role(dataset, "candidate", genomes_available=True)
+        for sid, status, notes in status_updates:
+            db.update_isolate_status(sid, status, detail=notes, source_file=str(source))
+
+        # Mark represented datasets as having genome evidence without
+        # converting baseline collections into candidate collections.
+        roles_after = db.get_dataset_roles()
+        for represented_dataset in sorted({
+            row["dataset"] for row in prepared if row.get("dataset")
+        }):
+            role_info = roles_after.get(represented_dataset, {})
+            role = str(role_info.get("role") or "candidate").strip().lower()
+            tier = role_info.get("baseline_tier") if role == "baseline" else None
+            db.upsert_dataset_role(
+                represented_dataset, role, genomes_available=True,
+                baseline_tier=tier,
+            )
+
     return {
         "source": str(source), "records": len(prepared), "dry_run": bool(dry_run),
-        "datasets": sorted({dataset_by_id.get(row["sequence_id"], "") for row in prepared} - {""}),
+        "newly_registered": len(new_sequences),
+        "existing_updated": len(prepared) - len(new_sequences),
+        "datasets": sorted({row["dataset"] for row in prepared if row.get("dataset")}),
         "qc_pass": sum(row["genome_qc_pass"] is True for row in prepared),
         "qc_fail": sum(row["genome_qc_pass"] is False for row in prepared),
         "qc_unknown": sum(row["genome_qc_pass"] is None for row in prepared),
+        "registration_report": registration_report,
     }
