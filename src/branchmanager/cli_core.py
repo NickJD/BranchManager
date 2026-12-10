@@ -71,6 +71,18 @@ from branchmanager.project_config import (
     apply_project_config_defaults, config_path_from_argv, load_project_config,
 )
 
+
+def _marker_qc_operational_status(qc_class: object) -> str:
+    """Map analytical marker QC to lifecycle status without using review outcome."""
+    value = str(qc_class or '').strip().upper()
+    if value == 'PASS_HIGH_CONFIDENCE':
+        return 'MARKER_QC_PASSED'
+    if value == 'PASS_WITH_WARNINGS':
+        return 'MARKER_QC_PASSED_WITH_WARNINGS'
+    if value in {'FAIL_QC', 'FAILED_QC'}:
+        return 'MARKER_QC_FAILED'
+    return 'TRACE_REVIEW'
+
 def _find_tree_file_in_dir(d: str):
     """Return path to a tree file in directory d if present, preferring current_tree.nwk."""
     p = Path(d)
@@ -2929,8 +2941,8 @@ def _cmd_performance_review_impl(args):
             if existing_statuses.get(sequence_id, {}).get('status') in terminal_states:
                 continue
             qc_class = str(row.get('marker_qc_class') or '').upper()
-            review = str(row.get('manual_review_status') or '').upper()
-            status = 'MARKER_QC_PASSED' if qc_class == 'PASS_HIGH_CONFIDENCE' or review == 'APPROVED' else 'TRACE_REVIEW'
+            # Manual review remains separate from the analytical QC result.
+            status = _marker_qc_operational_status(qc_class)
             db.update_isolate_status(
                 sequence_id, status,
                 detail=str(row.get('marker_qc_reasons') or ''),
@@ -6626,28 +6638,15 @@ def _cohort_manual_read_selections(decisions_path: str | Path | None) -> dict[st
 
 
 def _cohort_discover_review_decisions(root: Path) -> Path | None:
-    """Find review decisions, preferring the latest previous cohort template.
+    """Find completed decisions from a previous cohort version, if available.
 
-    Explicit release-level decisions files remain authoritative. If none are found,
-    discover prior cohort templates in the same version store and select the newest
-    template that contains at least one completed decision. Blank templates are not
-    useful decision sources.
+    A fresh PREPARE must be able to create a new blank review template. In
+    particular, release-level and version-level ``inputs/reviews`` files are not
+    implicit decisions: they may be templates, stale exports, or competing copies.
+    A decisions TSV is used during PREPARE only when the caller explicitly supplies
+    ``--marker-review``. Automatic carry-forward is limited to populated templates
+    from earlier sibling versions, which have clear cohort provenance.
     """
-    explicit = set()
-    for ancestor in (root, *root.parents):
-        review_dir = ancestor / 'inputs' / 'reviews'
-        if review_dir.is_dir():
-            explicit.update(p.resolve() for p in review_dir.glob('cohort_marker_review_decisions*.tsv')
-                          if p.is_file())
-    if len(explicit) > 1:
-        names = '\n  '.join(str(p) for p in sorted(explicit))
-        raise SystemExit(
-            '[assistant-cohort] Multiple review-decision TSVs were discovered; pass --marker-review '
-            'to select one explicitly:\n  ' + names
-        )
-    if explicit:
-        return next(iter(explicit))
-
     # Cohort outputs are commonly stored under versions/<timestamp>/cohort. Search
     # sibling versions but never the current output itself; choose the newest prior
     # populated template. The template's decisions are restored by canonical ID.

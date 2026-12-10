@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -15,6 +16,7 @@ ISOLATE_STATES = (
     'TRACE_REVIEW',
     'MARKER_QC_FAILED',
     'MARKER_QC_PASSED',
+    'MARKER_QC_PASSED_WITH_WARNINGS',
     'PROPOSED',
     'SAB_APPROVED',
     'SAB_DECLINED',
@@ -497,7 +499,13 @@ def import_external_genomes(
 def import_maldi_identifications(
     db, path: str | Path, *, default_dataset: str = 'MALDI_TOF_Partner_Isolates',
 ) -> list[dict]:
-    """Register partner isolates with MALDI-TOF taxonomy and no marker sequence."""
+    """Register MALDI taxonomy against canonical project isolate IDs.
+
+    Incoming IDs are resolved in this order: explicit project/canonical ID,
+    then a unique partner-owned ID belonging to the supplied partner. Unknown
+    IDs require an explicit project ID or a create-new declaration. Ambiguous
+    or cross-partner matches are rejected rather than duplicated.
+    """
     from branchmanager.taxonomy import parse_taxon_string
 
     rows = _read_rows(path)
@@ -506,6 +514,18 @@ def import_maldi_identifications(
     existing_metadata = db.get_sequencing_metadata_for_ids()
     with db.connect() as conn:
         existing_datasets = dict(conn.execute('SELECT id, dataset FROM sequences').fetchall())
+
+    def norm(value):
+        return str(value or '').strip().casefold()
+
+    own_id_index: dict[str, list[tuple[str, str]]] = {}
+    for canonical_id, metadata in existing_metadata.items():
+        project_metadata = metadata.get('project_metadata') or {}
+        own_id = str(project_metadata.get('partner_own_id') or project_metadata.get('partner_own_ids') or '').strip()
+        partner = str(metadata.get('partner_id') or '').strip()
+        if own_id:
+            own_id_index.setdefault(norm(own_id), []).append((str(canonical_id), partner))
+
     accepted = []
     new_sequences: dict[str, list[tuple[str, str]]] = {}
     new_dataset_roles: set[str] = set()
@@ -513,23 +533,23 @@ def import_maldi_identifications(
     status_rows = []
     metadata_ids_added: set[str] = set()
     results = []
-    seen_source_rows: set[tuple[str, str, str]] = set()
-    rank_aliases = {
-        'f': 'f', 'family': 'f', 'g': 'g', 'genus': 'g', 's': 's', 'species': 's',
-    }
+    seen_source_rows: set[tuple[str, str, str, str]] = set()
+    rank_aliases = {'f': 'f', 'family': 'f', 'g': 'g', 'genus': 'g', 's': 's', 'species': 's'}
 
     for line_number, row in enumerate(rows, start=2):
-        sequence_id = _value(row, 'sequence_id', 'isolate_id', 'sample_id', 'id')
+        explicit_project_id = _value(row, 'project_id', 'canonical_sequence_id', 'branchmanager_id')
+        source_identifier = _value(row, 'sequence_id', 'isolate_id', 'sample_id', 'id') or explicit_project_id
+        supplied_id = explicit_project_id or source_identifier
+        create_new_value = _value(row, 'create_new_isolate', 'new_isolate', 'register_new_isolate').strip().casefold()
+        explicitly_new = create_new_value in TRUE_VALUES
         partner_id = _value(row, 'partner_id', 'partner', 'partner_acronym')
         taxon_id = _value(row, 'taxon_id', 'taxid', 'maldi_taxon_id')
         taxon_name = _value(row, 'taxon_name', 'identified_taxon', 'taxon', 'maldi_taxonomy')
         rank_text = _value(row, 'taxonomic_rank', 'taxon_rank', 'rank').strip().lower()
         rank = rank_aliases.get(rank_text, '') if rank_text else ''
         if rank_text and not rank:
-            results.append({
-                'line': line_number, 'sequence_id': sequence_id, 'result': 'REJECTED',
-                'detail': 'taxonomic_rank must be species, genus, or family for soft same-taxon context',
-            })
+            results.append({'line': line_number, 'sequence_id': supplied_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': 'taxonomic_rank must be species, genus, or family for soft same-taxon context'})
             continue
         if taxon_name:
             parsed = parse_taxon_string(taxon_name)
@@ -539,67 +559,95 @@ def import_maldi_identifications(
                 rank = next((candidate for candidate in ('s', 'g', 'f') if parsed.get(candidate)), '')
             if rank:
                 taxon_name = parsed.get(rank, taxon_name)
-        if not sequence_id or not partner_id or not (taxon_name or taxon_id):
-            results.append({
-                'line': line_number, 'sequence_id': sequence_id, 'result': 'REJECTED',
-                'detail': 'sequence_id, partner_id, and taxon_name or taxon_id are required',
-            })
+        if not supplied_id or not partner_id or not (taxon_name or taxon_id):
+            results.append({'line': line_number, 'sequence_id': supplied_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': 'sequence_id, partner_id, and taxon_name or taxon_id are required'})
             continue
         dataset = _value(row, 'dataset', 'collection') or default_dataset
         if roles.get(dataset, {}).get('role') == 'baseline':
-            results.append({
-                'line': line_number, 'sequence_id': sequence_id, 'result': 'REJECTED',
-                'detail': f'dataset {dataset!r} is registered as a baseline; MALDI partner isolates cannot be added there',
-            })
+            results.append({'line': line_number, 'sequence_id': supplied_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': f'dataset {dataset!r} is registered as a baseline; MALDI partner isolates cannot be added there'})
             continue
-        signature = (sequence_id, taxon_id, taxon_name)
+
+        # Explicit project IDs are authoritative. A generic sequence_id is
+        # ambiguous: resolve a unique same-partner catalogue ID before treating
+        # it as canonical, including when an earlier bad import created a
+        # standalone sequence with that partner-owned ID.
+        candidates = own_id_index.get(norm(supplied_id), [])
+        same_partner = [sid for sid, partner in candidates if norm(partner) == norm(partner_id)]
+        other_partner = [partner for _sid, partner in candidates if norm(partner) != norm(partner_id)]
+        canonical_id = supplied_id
+        resolution = 'CANONICAL_ID' if supplied_id in known else 'NEW_PROJECT_ID'
+        if explicit_project_id:
+            resolution = 'EXPLICIT_PROJECT_ID' if supplied_id not in known else 'CANONICAL_ID'
+        elif len(set(same_partner)) == 1:
+            canonical_id = same_partner[0]
+            resolution = 'PARTNER_OWN_ID_MATCH'
+        elif len(set(same_partner)) > 1:
+            results.append({'line': line_number, 'sequence_id': supplied_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': 'partner-owned ID matches multiple canonical isolates for this partner; resolve the catalogue ambiguity or supply project_id'})
+            continue
+        elif other_partner:
+            results.append({'line': line_number, 'sequence_id': supplied_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': 'partner-owned ID exists for a different partner; refusing to create a duplicate or cross-partner association'})
+            continue
+        elif supplied_id not in known and not explicitly_new:
+            results.append({'line': line_number, 'sequence_id': supplied_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': 'identifier is not a known project ID or partner-owned ID; provide an explicit project_id or set create_new_isolate=yes to register a genuinely new isolate'})
+            continue
+
+        if canonical_id in known:
+            existing_partner = str(existing_metadata.get(canonical_id, {}).get('partner_id') or '')
+            if existing_partner and norm(existing_partner) != norm(partner_id):
+                results.append({'line': line_number, 'sequence_id': canonical_id, 'source_sequence_id': source_identifier,
+                                'result': 'REJECTED', 'detail': f'canonical isolate belongs to partner {existing_partner!r}, not {partner_id!r}'})
+                continue
+            if roles.get(existing_datasets.get(canonical_id) or '', {}).get('role') == 'baseline':
+                results.append({'line': line_number, 'sequence_id': canonical_id, 'source_sequence_id': source_identifier,
+                                'result': 'REJECTED', 'detail': 'existing baseline isolate cannot receive a partner MALDI identification'})
+                continue
+
+        partner_own_id = _value(row, 'partner_own_id', 'partner_isolate_id')
+        if not partner_own_id and explicit_project_id and source_identifier != explicit_project_id:
+            partner_own_id = source_identifier
+        project_metadata = {'marker_sequence_status': 'NOT_AVAILABLE', 'addition_method': 'maldi_tof'}
+        if partner_own_id:
+            project_metadata['partner_own_id'] = partner_own_id
+
+        signature = (canonical_id, norm(partner_id), taxon_id, taxon_name)
         if signature in seen_source_rows:
-            results.append({
-                'line': line_number, 'sequence_id': sequence_id, 'result': 'REJECTED',
-                'detail': 'duplicate MALDI identification row for this isolate and taxon',
-            })
+            results.append({'line': line_number, 'sequence_id': canonical_id, 'source_sequence_id': source_identifier,
+                            'result': 'REJECTED', 'detail': 'duplicate MALDI identification row for this isolate and taxon'})
             continue
         seen_source_rows.add(signature)
 
-        if sequence_id not in known:
-            new_sequences.setdefault(dataset, []).append((sequence_id, ''))
+        if canonical_id not in known:
+            new_sequences.setdefault(dataset, []).append((canonical_id, ''))
             new_dataset_roles.add(dataset)
-            known.add(sequence_id)
+            known.add(canonical_id)
             metadata = {
-                'id': sequence_id, 'partner_id': partner_id, 'dataset': dataset,
+                'id': canonical_id, 'partner_id': partner_id, 'dataset': dataset,
                 'selected_for_sequencing': False, 'selected_for_wgs': False,
-                'source_id': sequence_id, 'source_file': str(Path(path).resolve()),
+                'source_id': source_identifier, 'source_file': str(Path(path).resolve()),
                 'raw_selected_value': 'no', 'raw_commitment_value': 'no',
-                'project_metadata': {
-                    'marker_sequence_status': 'NOT_AVAILABLE',
-                    'addition_method': 'maldi_tof',
-                },
+                'project_metadata': project_metadata,
             }
-            if sequence_id not in metadata_ids_added:
+            if canonical_id not in metadata_ids_added:
                 metadata_rows.append(metadata)
-                metadata_ids_added.add(sequence_id)
-            status_rows.append(sequence_id)
-        else:
-            if roles.get(existing_datasets.get(sequence_id) or '', {}).get('role') == 'baseline':
-                results.append({
-                    'line': line_number, 'sequence_id': sequence_id, 'result': 'REJECTED',
-                    'detail': 'existing baseline isolate cannot receive a partner MALDI identification',
-                })
-                continue
-            if sequence_id not in existing_metadata and sequence_id not in metadata_ids_added:
-                metadata_rows.append({
-                    'id': sequence_id, 'partner_id': partner_id, 'dataset': dataset,
-                    'selected_for_sequencing': False, 'selected_for_wgs': False,
-                    'source_id': sequence_id, 'source_file': str(Path(path).resolve()),
-                    'raw_selected_value': 'no', 'raw_commitment_value': 'no',
-                    'project_metadata': {
-                        'marker_sequence_status': 'NOT_AVAILABLE',
-                        'addition_method': 'maldi_tof',
-                    },
-                })
-                metadata_ids_added.add(sequence_id)
+                metadata_ids_added.add(canonical_id)
+            status_rows.append(canonical_id)
+        elif canonical_id not in existing_metadata and canonical_id not in metadata_ids_added:
+            metadata_rows.append({
+                'id': canonical_id, 'partner_id': partner_id, 'dataset': existing_datasets.get(canonical_id) or dataset,
+                'selected_for_sequencing': False, 'selected_for_wgs': False,
+                'source_id': source_identifier, 'source_file': str(Path(path).resolve()),
+                'raw_selected_value': 'no', 'raw_commitment_value': 'no',
+                'project_metadata': project_metadata,
+            })
+            metadata_ids_added.add(canonical_id)
+
         accepted.append({
-            'sequence_id': sequence_id, 'taxon_id': taxon_id or None,
+            'sequence_id': canonical_id, 'taxon_id': taxon_id or None,
             'taxon_name': taxon_name or None, 'taxonomic_rank': rank or None,
             'identification_score': _value(row, 'identification_score', 'score', 'maldi_score') or None,
             'instrument': _value(row, 'instrument', 'instrument_model') or None,
@@ -609,9 +657,12 @@ def import_maldi_identifications(
             'source_file': str(Path(path).resolve()), 'source_row': line_number,
         })
         results.append({
-            'line': line_number, 'sequence_id': sequence_id, 'result': 'IMPORTED',
+            'line': line_number, 'sequence_id': canonical_id, 'source_sequence_id': source_identifier,
+            'partner_id': partner_id, 'resolution': resolution, 'result': 'IMPORTED',
             'taxon_id': taxon_id, 'taxon_name': taxon_name,
-            'detail': 'MALDI-TOF identification stored as soft taxonomic context; not marker or genome evidence',
+            'detail': ('MALDI-TOF identification attached to existing canonical isolate via partner-owned ID; '
+                       if resolution == 'PARTNER_OWN_ID_MATCH' else '') +
+                      'MALDI-TOF identification stored as soft taxonomic context; not marker or genome evidence',
         })
 
     for dataset in new_dataset_roles:
@@ -622,11 +673,9 @@ def import_maldi_identifications(
         db.upsert_sequencing_metadata(metadata_rows)
     if status_rows:
         for sequence_id in status_rows:
-            db.update_isolate_status(
-                sequence_id, 'RECEIVED',
+            db.update_isolate_status(sequence_id, 'RECEIVED',
                 detail='MALDI-TOF identification imported; marker sequence unavailable',
-                source_file=str(Path(path).resolve()),
-            )
+                source_file=str(Path(path).resolve()))
     if accepted:
         db.insert_maldi_identifications(accepted)
     return results
@@ -635,7 +684,7 @@ def import_maldi_identifications(
 def write_maldi_import_report(path: str | Path, rows: Iterable[dict]) -> str:
     output = Path(path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    fields = ['line', 'sequence_id', 'result', 'taxon_id', 'taxon_name', 'detail']
+    fields = ['line', 'sequence_id', 'source_sequence_id', 'partner_id', 'resolution', 'result', 'taxon_id', 'taxon_name', 'detail']
     with open(output, 'w', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter='\t', extrasaction='ignore')
         writer.writeheader()
