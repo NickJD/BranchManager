@@ -3453,11 +3453,12 @@ class OutputHelperTests(unittest.TestCase):
                 'HostSpecies', 'PartnerTaxon', 'MWLID', 'MWLMatchedTaxon', 'BaselineNearestHit',
                 'BaselineNearestHitGTDBTaxonomy', 'BaselineNearestIdentity',
                 'Taxonomy_NCBI', 'Taxonomy_SILVA', 'Taxonomy_GG2', 'MarkerQC',
+                'MarkerReviewStatus', 'MarkerReviewDecision', 'MarkerReviewNotes',
                 'MarkerSequenceStatus', 'GenomeStatus', 'GenomeID', 'GenomeQC', 'GenomeGTDBTaxonomy',
                 'SequencingSetRole', 'SABEligibility', 'EvidenceQuality', 'Recommendation',
                 'RecommendationReason', 'SABDecision',
             ])
-            self.assertEqual(len(header), 27)
+            self.assertEqual(len(header), 30)
             self.assertNotIn('MWLRole', header)
             self.assertEqual(len(lines), 3, 'redundant and lower-priority assessed isolates must remain in the SAB table')
             self.assertNotIn('Alternative hydrogen sink', lines[1])
@@ -3470,6 +3471,41 @@ class OutputHelperTests(unittest.TestCase):
             self.assertNotIn('GenomeAlreadySequenced', lines[0])
             self.assertNotIn('SequencingSetID', lines[0])
             self.assertNotIn('LocalTreeFigure', lines[0])
+
+    def test_selection_summary_distinguishes_approved_failed_qc_override(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / 'selection_summary.tsv'
+            write_selection_summary_tsv(out, [{
+                'id': 'APPROVED_FAIL', 'partner_id': 'INTA', 'marker_qc_class': 'FAIL_QC',
+                'marker_manual_review_status': 'APPROVED', 'marker_review_decision': 'APPROVE_FAIL_QC',
+                'marker_review_notes': 'Reviewer rationale', 'marker_evidence_tier': 'LOW',
+                'mwl_id': 'MWL13', 'mwl_matched_taxon': 'o__Bacteroidales',
+            }])
+            with out.open(encoding='utf-8', newline='') as handle:
+                row = next(csv.DictReader(handle, delimiter='\t'))
+            self.assertEqual(row['MarkerQC'], 'FAIL_QC')
+            self.assertEqual(row['MarkerReviewStatus'], 'APPROVED')
+            self.assertEqual(row['MarkerReviewDecision'], 'APPROVE_FAIL_QC')
+            self.assertEqual(row['SABEligibility'], 'FAILED_QC_APPROVED_OVERRIDE')
+            self.assertIn('FAILED-QC MARKER APPROVED', row['Recommendation'])
+            self.assertEqual(row['MWLID'], 'MWL13')
+            self.assertEqual(row['MWLMatchedTaxon'], 'o__Bacteroidales')
+
+    def test_selection_summary_surfaces_manual_resequence_as_failed_recommendation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / 'selection_summary.tsv'
+            write_selection_summary_tsv(out, [{
+                'id': 'NO_MARKER_RESEQUENCE', 'partner_id': 'INTA',
+                'no_marker_sequence': True, 'marker_qc_class': 'NO_MARKER_SEQUENCE',
+                'marker_manual_review_status': 'REJECTED', 'marker_review_decision': 'RESEQUENCE',
+            }])
+            with out.open(encoding='utf-8', newline='') as handle:
+                row = next(csv.DictReader(handle, delimiter='\t'))
+            self.assertEqual(row['MarkerQC'], 'NO_MARKER_SEQUENCE')
+            self.assertEqual(row['MarkerReviewDecision'], 'RESEQUENCE')
+            self.assertEqual(row['SABEligibility'], 'RESEQUENCE_REQUIRED')
+            self.assertEqual(row['Recommendation'], 'FAILED - RESEQUENCE REQUIRED')
+            self.assertIn('Reviewer requested resequencing', row['RecommendationReason'])
 
     def test_selection_summary_retains_every_isolate_and_labels_qc_and_genome_status(self):
         with tempfile.TemporaryDirectory() as tmpdir:

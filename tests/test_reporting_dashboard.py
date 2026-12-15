@@ -69,6 +69,30 @@ def test_dashboard_embeds_assessment_and_is_interactive(tmp_path):
     assert 'QUB_0001' in embedded.group(1)
 
 
+def test_isolate_detail_shows_mwl_assignment_and_failed_qc_override(tmp_path):
+    assessment = tmp_path / 'assessment'
+    assessment.mkdir()
+    _write_tsv(assessment / 'selection_summary.tsv', [{
+        'SequenceID': 'INTA_0002', 'PartnerID': 'INTA',
+        'Recommendation': 'REVIEW BEFORE SELECTION - FAILED-QC MARKER APPROVED',
+        'MarkerQC': 'FAIL_QC', 'MarkerReviewStatus': 'APPROVED',
+        'MarkerReviewDecision': 'APPROVE_FAIL_QC', 'MarkerReviewNotes': 'Reviewer rationale',
+        'SABEligibility': 'FAILED_QC_APPROVED_OVERRIDE', 'MWLID': 'MWL13',
+        'MWLMatchedRank': 'order', 'MWLMatchedTaxon': 'o__Bacteroidales',
+    }])
+    _write_tsv(assessment / 'sequence_assessment.tsv', [{'ID': 'INTA_0002'}])
+    output = Path(write_performance_review_dashboard(assessment / 'selection_summary.tsv', tmp_path))
+    page = output.read_text(encoding='utf-8')
+    embedded = re.search(r'<script id="dashboard-data" type="application/json">(.*?)</script>', page, re.S)
+    record = json.loads(embedded.group(1))['records'][0]
+    assert record['marker_qc'] == 'FAIL_QC'
+    assert record['marker_review'] == 'APPROVED'
+    assert record['marker_review_decision'] == 'APPROVE_FAIL_QC'
+    assert record['mwl_id'] == 'MWL13'
+    assert record['mwl_matched_taxon'] == 'o__Bacteroidales'
+    assert "box('MWL assignment'" in page
+
+
 
 
 def test_dashboard_can_overlay_current_sab_and_genome_status_from_database(tmp_path):

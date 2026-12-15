@@ -1621,6 +1621,9 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         'Taxonomy_SILVA',
         'Taxonomy_GG2',
         'MarkerQC',
+        'MarkerReviewStatus',
+        'MarkerReviewDecision',
+        'MarkerReviewNotes',
         'MarkerSequenceStatus',
         'GenomeStatus',
         'GenomeID',
@@ -1635,7 +1638,11 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
     ]
 
     partner_context = {}
+    provenance_by_id = {}
     if db is not None:
+        get_provenance = getattr(db, 'get_sequence_provenance', None)
+        if callable(get_provenance):
+            provenance_by_id = get_provenance()
         with db.connect() as conn:
             tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'sequences' in tables and 'sequencing_metadata' in tables:
@@ -1707,6 +1714,12 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         no_sequence = truthy(row.get('no_marker_sequence'))
         role = str(row.get('sequencing_set_role') or '').strip().upper()
         context = partner_context.get(str(row.get('id') or ''), {})
+        review_status = str(row.get('marker_manual_review_status') or context.get('manual_review_status') or '').strip().upper()
+        review_decision = str(row.get('marker_review_decision') or context.get('review_decision') or '').strip().upper()
+        failed_qc_approved = (
+            qc in {'FAIL_QC', 'FAILED_QC', 'QC_FAIL', 'COMPLETELY_FAILED_QC'}
+            and review_status == 'APPROVED' and review_decision == 'APPROVE_FAIL_QC'
+        )
         genome_count = int(row.get('genome_record_count') or context.get('genome_record_count') or 0)
         declared_sequenced = (
             support.get('decision') == 'ALREADY SEQUENCED'
@@ -1752,9 +1765,15 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         elif already_committed:
             genome_status = 'GENOME_SEQUENCING_COMMITTED'
             eligibility = 'ALREADY_COMMITTED'
+        elif review_decision == 'RESEQUENCE':
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'RESEQUENCE_REQUIRED'
         elif no_sequence:
             genome_status = 'NO_GENOME_RECORDED'
             eligibility = 'NO_MARKER_SEQUENCE_REVIEW'
+        elif failed_qc_approved:
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'FAILED_QC_APPROVED_OVERRIDE'
         elif marker_status == 'FAILED_QC':
             genome_status = 'NO_GENOME_RECORDED'
             eligibility = 'FAILED_MARKER_QC_REVIEW_ONLY'
@@ -1813,11 +1832,28 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         })
         merged_rows.append(placeholder)
     for row in merged_rows:
+        provenance = provenance_by_id.get(str(row.get('id') or ''), {})
+        for key in ('manual_review_status', 'review_decision', 'review_notes', 'reviewer'):
+            value = provenance.get(key)
+            if value not in (None, ''):
+                target_key = {
+                    'manual_review_status': 'marker_manual_review_status',
+                    'review_decision': 'marker_review_decision',
+                    'review_notes': 'marker_review_notes',
+                    'reviewer': 'marker_review_reviewer',
+                }[key]
+                row[target_key] = value
         support = build_selection_decision(row)
         marker_status, genome_status, role, eligibility, already_sequenced, already_committed, genome_qc = status_fields(row, support)
         recommendation = support['decision']
         reason = support['decision_reason']
-        if eligibility == 'FAILED_MARKER_QC_REVIEW_ONLY':
+        if eligibility == 'RESEQUENCE_REQUIRED':
+            recommendation = 'FAILED - RESEQUENCE REQUIRED'
+            reason = (reason + '; ' if reason else '') + 'Reviewer requested resequencing; no current marker is approved for selection.'
+        elif eligibility == 'FAILED_QC_APPROVED_OVERRIDE':
+            recommendation = 'REVIEW BEFORE SELECTION - FAILED-QC MARKER APPROVED'
+            reason = (reason + '; ' if reason else '') + 'Reviewer approved the failed-QC marker for assessment; automated QC remains FAIL_QC and sequencing eligibility requires separate review.'
+        elif eligibility == 'FAILED_MARKER_QC_REVIEW_ONLY':
             recommendation = 'DO NOT SELECT - MARKER QC FAILED'
             reason = (reason + '; ' if reason else '') + 'Marker sequence failed QC; retained for completeness and review only.'
         elif eligibility == 'NO_MARKER_SEQUENCE_REVIEW':
@@ -1856,6 +1892,9 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
                 display_value(row, 'alt_tax_SILVA_144'),
                 display_value(row, 'alt_tax_GG2_2024_09'),
                 ('NO_MARKER_SEQUENCE' if truthy(row.get('no_marker_sequence')) else display_value(row, 'marker_qc_class')),
+                display_value(row, 'marker_manual_review_status'),
+                display_value(row, 'marker_review_decision'),
+                display_value(row, 'marker_review_notes'),
                 marker_status,
                 genome_status,
                 display_value(row, 'genome_ids'),
