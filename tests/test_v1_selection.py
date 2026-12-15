@@ -1,6 +1,8 @@
 """v1 selection / Quarterly Review evidence-policy tests."""
 from __future__ import annotations
 
+import csv
+
 from branchmanager.pipeline import quarterly_review as qr
 
 
@@ -64,3 +66,27 @@ def test_barrnap_only_hit_cannot_trigger_primary_baseline_redundancy():
 def test_isolate_with_multiple_evidence_sources_is_counted_once():
     rows = [_row('Q', 'HIGH')]
     assert len(_by_id(rows)) == 1
+
+
+def test_quarterly_report_flags_role_changes_and_handles_first_run(tmp_path):
+    outputs = qr.write_quarterly_review_reports(tmp_path, 'r2', [
+        {'sequence_id': 'A', 'partner_id': 'QUB', 'role': 'PRIMARY', 'recommendation_reason': 'new evidence'},
+        {'sequence_id': 'B', 'partner_id': 'QUB', 'role': 'ALREADY_SELECTED'},
+    ], {
+        '_previous_round_id': 'r1',
+        '_previous_selection_rows': {
+            'A': {'role': 'NOT_SELECTED', 'recommendation_reason': 'old'},
+            'B': {'role': 'ALREADY_SELECTED'},
+            'C': {'role': 'PRIMARY'},
+        },
+    })
+    with open(outputs['changes'], newline='') as handle:
+        changes = list(csv.DictReader(handle, delimiter='\t'))
+    assert [(row['sequence_id'], row['change_type']) for row in changes] == [
+        ('A', 'SELECTION_CHANGED'), ('C', 'REMOVED_ISOLATE'),
+    ]
+    qr.write_quarterly_review_reports(tmp_path / 'first', 'r0', [
+        {'sequence_id': 'A', 'role': 'PRIMARY'},
+    ], {})
+    with open(tmp_path / 'first' / 'selection_changes.tsv', newline='') as handle:
+        assert list(csv.DictReader(handle, delimiter='\t')) == []

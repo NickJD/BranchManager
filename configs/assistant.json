@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "project_directory": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/QUB_QC",
+  "project": {
+    "name": "QUB_QC",
+    "organism_scope": ["Bacteria"],
+    "marker_gene": "16S rRNA",
+    "taxonomy_authority": "GTDB"
+  },
+  "data": {
+    "primary_taxonomy_fasta": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Taxa_Databases/GTDB/gtdb_r232_bac_arch_ssu_reps.fna.gz",
+    "mwl": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/MWL.csv",
+    "anchors": null,
+    "dataset": "QUB_02",
+    "sample_map": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/QUB_QC/mailroom_QUB_01/ab1_map.tsv",
+    "output_directory": "assistant_QUB_02",
+    "baseline_dataset": "Hungate",
+    "baseline_fasta": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/QUB_QC/filing-cabinet_Hungate/filing_cabinet_Hungate_sequences.fasta",
+    "baseline_tier": "priority",
+    "sequence_domain": "bacteria",
+    "threads": 8,
+    "tree_method": "fasttree",
+    "pangenome_target": 9,
+    "candidate_set_size": 9
+  },
+  "defaults": {
+    "assistant": {
+      "db": "project.db",
+      "partner_metadata": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Sequence_Metadata_QUB.csv",
+      "ref": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Taxa_Databases/GTDB/gtdb_r232_bac_arch_ssu_reps.fna.gz",
+      "ref_name": "GTDB_r232",
+      "taxa": null,
+        "alt_databases": [
+        {
+          "name": "GG2_2024_09",
+          "ref": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Taxa_Databases/GG2/2024.09.backbone.full-length.fna.gz",
+          "taxa": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Taxa_Databases/GG2/2024.09.taxonomy.id.tsv.gz"
+        },
+        {
+          "name": "NCBI_16S",
+          "ref": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Taxa_Databases/NCBI/ncbi_16s_formatted.fasta",
+          "taxa": null
+        },
+        {
+          "name": "SILVA_144_NR99_trunc",
+          "ref": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/Taxa_Databases/SILVA/SILVA_144_SSURef_NR99_tax_silva_trunc.fasta.gz",
+          "taxa": null
+        }
+      ],
+      "baseline_fasta": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/QUB_QC/filing-cabinet_Hungate/filing_cabinet_Hungate_sequences.fasta",
+      "baseline_dataset": "Hungate",
+      "baseline_tier": "priority",
+      "mwl": "/mnt/Internal/Nextcloud/Current_Work/RGW/Database_Live/MWL.csv",
+      "anchors": null,
+      "sequence_domain": "bacteria",
+      "threads": 8,
+      "tree_method": "fasttree",
+      "pangenome_target": 9,
+      "candidate_set_size": 9
+    }
+  }
+}

@@ -30,3 +30,5 @@ scripts/__pycache__/
 .DS_Store.gz
 
 .gitignore.gz
+
+src/branchmanager/commands/__pycache__/

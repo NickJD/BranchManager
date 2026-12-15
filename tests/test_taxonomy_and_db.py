@@ -3507,6 +3507,49 @@ class OutputHelperTests(unittest.TestCase):
             self.assertEqual(row['Recommendation'], 'FAILED - RESEQUENCE REQUIRED')
             self.assertIn('Reviewer requested resequencing', row['RecommendationReason'])
 
+    def test_selection_summary_preserves_failed_marker_evidence_when_sequence_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / 'selection_summary.tsv'
+            rows = [
+                {
+                    'id': 'FAILED_READS', 'partner_id': 'UKZN',
+                    # Failed AB1 reads do not create a usable sequence row in
+                    # the project FASTA, but the marker QC result is evidence
+                    # that marker files were supplied and assessed.
+                    'no_marker_sequence': True, 'marker_qc_class': 'FAIL_QC',
+                },
+                {
+                    'id': 'FAILED_STATUS_ONLY', 'partner_id': 'UKZN',
+                    'no_marker_sequence': True, 'isolate_status': 'MARKER_QC_FAILED',
+                },
+                {
+                    'id': 'TRULY_MARKERLESS', 'partner_id': 'UKZN',
+                    'no_marker_sequence': True,
+                },
+                {
+                    'id': 'RECEIVED_UNASSESSED', 'partner_id': 'UKZN',
+                    'isolate_status': 'RECEIVED', 'marker_evidence_unassessed': True,
+                },
+            ]
+            write_selection_summary_tsv(out, rows)
+            with out.open(encoding='utf-8', newline='') as handle:
+                data = {row['SequenceID']: row for row in csv.DictReader(handle, delimiter='\t')}
+
+            for sequence_id in ('FAILED_READS', 'FAILED_STATUS_ONLY'):
+                self.assertEqual(data[sequence_id]['MarkerQC'], 'FAIL_QC')
+                self.assertEqual(data[sequence_id]['MarkerSequenceStatus'], 'FAIL_QC')
+                self.assertEqual(data[sequence_id]['SABEligibility'], 'FAILED_MARKER_QC_REVIEW_ONLY')
+                self.assertEqual(data[sequence_id]['Recommendation'], 'DO NOT SELECT - MARKER QC FAILED')
+
+            self.assertEqual(data['TRULY_MARKERLESS']['MarkerQC'], 'NO_MARKER_SEQUENCE')
+            self.assertEqual(data['TRULY_MARKERLESS']['MarkerSequenceStatus'], 'NO_MARKER_SEQUENCE')
+            self.assertEqual(data['TRULY_MARKERLESS']['SABEligibility'], 'NO_MARKER_SEQUENCE_REVIEW')
+            self.assertEqual(data['RECEIVED_UNASSESSED']['MarkerQC'], 'MARKER_SEQUENCE_NOT_ASSESSED')
+            self.assertEqual(data['RECEIVED_UNASSESSED']['MarkerSequenceStatus'], 'MARKER_SEQUENCE_NOT_ASSESSED')
+            self.assertEqual(data['RECEIVED_UNASSESSED']['SABEligibility'], 'MARKER_EVIDENCE_REVIEW')
+            self.assertIn('does not establish that marker files were not supplied',
+                          data['RECEIVED_UNASSESSED']['RecommendationReason'])
+
     def test_selection_summary_retains_every_isolate_and_labels_qc_and_genome_status(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out = Path(tmpdir) / 'selection_summary.tsv'
@@ -3580,7 +3623,7 @@ class OutputHelperTests(unittest.TestCase):
                 data = {row['SequenceID']: row for row in csv.DictReader(handle, delimiter='\t')}
             self.assertEqual(set(data), {'MARKERLESS', 'GENOME_ONLY', 'GENOME_IMPORTED'})
             self.assertEqual(data['MARKERLESS']['PartnerIsolateID'], 'PA-01')
-            self.assertEqual(data['MARKERLESS']['MarkerSequenceStatus'], 'NO_MARKER_SEQUENCE')
+            self.assertEqual(data['MARKERLESS']['MarkerSequenceStatus'], 'MARKER_SEQUENCE_NOT_ASSESSED')
             self.assertEqual(data['GENOME_ONLY']['GenomeStatus'], 'GENOME_DECLARED_NOT_VALIDATED')
             self.assertEqual(data['GENOME_ONLY']['SABEligibility'], 'GENOME_DECLARED_NOT_VALIDATED')
             self.assertEqual(data['GENOME_IMPORTED']['GenomeStatus'], 'GENOME_QC_PASSED')

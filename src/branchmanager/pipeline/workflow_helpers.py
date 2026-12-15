@@ -1688,7 +1688,23 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
                         'isolate_status': str(isolate_status or ''),
                         'host_species': str(metadata.get('host_species') or metadata.get('host_species_raw') or ''),
                         'partner_taxon': str(metadata.get('partner_taxon_raw') or metadata.get('expected_taxon') or ''),
-                        'no_marker_sequence': sequence is None or not str(sequence).strip(),
+                        # A missing usable sequence row is not proof that no
+                        # marker files were submitted. Failed AB1 reads are not
+                        # inserted into sequences, and newly received isolates
+                        # may not yet have been assessed. Only an explicit
+                        # no-marker status should be called markerless here.
+                        'no_marker_sequence': (
+                            str(isolate_status or '').strip().upper() == 'NO_MARKER_SEQUENCE'
+                            or (
+                                not str(isolate_status or '').strip()
+                                and (sequence is None or not str(sequence).strip())
+                            )
+                        ),
+                        'marker_evidence_unassessed': (
+                            (sequence is None or not str(sequence).strip())
+                            and not str(qc_class or '').strip()
+                            and str(isolate_status or '').strip().upper() == 'RECEIVED'
+                        ),
                         'marker_qc_class': str(qc_class or ''),
                         'selected_for_sequencing': bool(selected),
                         'selected_for_wgs': bool(selected_wgs),
@@ -1711,9 +1727,25 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
 
     def status_fields(row, support):
         qc = str(row.get('marker_qc_class') or '').strip().upper()
-        no_sequence = truthy(row.get('no_marker_sequence'))
         role = str(row.get('sequencing_set_role') or '').strip().upper()
         context = partner_context.get(str(row.get('id') or ''), {})
+        operational_status = str(
+            row.get('isolate_status') or context.get('isolate_status') or ''
+        ).strip().upper()
+        # A missing sequence in the project FASTA does not prove that no marker
+        # evidence was supplied: failed AB1 reads are deliberately not imported
+        # as usable sequences. Preserve an explicit failed-QC call (or lifecycle
+        # status) ahead of the sequence-presence fallback.
+        failed_qc_classes = {
+            'FAIL_QC', 'FAILED_QC', 'QC_FAIL', 'COMPLETELY_FAILED_QC',
+            'MARKER_QC_FAILED',
+        }
+        failed_qc_recorded = qc in failed_qc_classes or operational_status == 'MARKER_QC_FAILED'
+        no_sequence = truthy(row.get('no_marker_sequence')) and not failed_qc_recorded
+        evidence_unassessed = (
+            truthy(row.get('marker_evidence_unassessed'))
+            or truthy(context.get('marker_evidence_unassessed'))
+        ) and not failed_qc_recorded and not no_sequence
         review_status = str(row.get('marker_manual_review_status') or context.get('manual_review_status') or '').strip().upper()
         review_decision = str(row.get('marker_review_decision') or context.get('review_decision') or '').strip().upper()
         failed_qc_approved = (
@@ -1740,10 +1772,12 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
             or (truthy(context.get('selected_for_sequencing')) and not genome_declared)
             or role in {'COMMITTED', 'SELECTED'}
         )
-        if no_sequence:
+        if failed_qc_recorded:
+            marker_status = 'FAIL_QC'
+        elif no_sequence:
             marker_status = 'NO_MARKER_SEQUENCE'
-        elif qc in {'FAIL_QC', 'FAILED_QC', 'QC_FAIL', 'COMPLETELY_FAILED_QC'}:
-            marker_status = 'FAILED_QC'
+        elif evidence_unassessed:
+            marker_status = 'MARKER_SEQUENCE_NOT_ASSESSED'
         elif qc:
             marker_status = qc
         else:
@@ -1771,10 +1805,13 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         elif no_sequence:
             genome_status = 'NO_GENOME_RECORDED'
             eligibility = 'NO_MARKER_SEQUENCE_REVIEW'
+        elif evidence_unassessed:
+            genome_status = 'NO_GENOME_RECORDED'
+            eligibility = 'MARKER_EVIDENCE_REVIEW'
         elif failed_qc_approved:
             genome_status = 'NO_GENOME_RECORDED'
             eligibility = 'FAILED_QC_APPROVED_OVERRIDE'
-        elif marker_status == 'FAILED_QC':
+        elif marker_status == 'FAIL_QC':
             genome_status = 'NO_GENOME_RECORDED'
             eligibility = 'FAILED_MARKER_QC_REVIEW_ONLY'
         elif marker_status == 'QC_NOT_RECORDED':
@@ -1859,6 +1896,12 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
         elif eligibility == 'NO_MARKER_SEQUENCE_REVIEW':
             recommendation = 'NO MARKER SEQUENCE - REVIEW SEPARATELY'
             reason = (reason + '; ' if reason else '') + 'No marker sequence is available for marker-based assessment.'
+        elif eligibility == 'MARKER_EVIDENCE_REVIEW':
+            recommendation = 'MARKER EVIDENCE NOT ASSESSED - REVIEW SUBMISSION'
+            reason = (reason + '; ' if reason else '') + (
+                'No usable marker sequence or QC result is recorded. This does not establish that marker files were not supplied; '
+                'check the partner read manifest and Sanger processing record.'
+            )
         elif eligibility == 'GENOME_DECLARED_NOT_VALIDATED':
             recommendation = 'GENOME DECLARED - QC/GTDB NOT VALIDATED'
             reason = (reason + '; ' if reason else '') + 'Partner metadata declares a genome, but no imported genome QC/GTDB record is available.'
@@ -1891,7 +1934,11 @@ def write_selection_summary_tsv(path: str | Path, rows, assessment_db_name: str 
                 display_value(row, 'alt_tax_NCBI_16S_2026_08'),
                 display_value(row, 'alt_tax_SILVA_144'),
                 display_value(row, 'alt_tax_GG2_2024_09'),
-                ('NO_MARKER_SEQUENCE' if truthy(row.get('no_marker_sequence')) else display_value(row, 'marker_qc_class')),
+                (
+                    marker_status
+                    if marker_status in {'NO_MARKER_SEQUENCE', 'FAIL_QC', 'MARKER_SEQUENCE_NOT_ASSESSED'}
+                    else display_value(row, 'marker_qc_class')
+                ),
                 display_value(row, 'marker_manual_review_status'),
                 display_value(row, 'marker_review_decision'),
                 display_value(row, 'marker_review_notes'),

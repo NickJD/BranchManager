@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from branchmanager import cli, cli_core
+from branchmanager.commands import assistant_workflows
 from branchmanager.db.interface import Database
 from branchmanager.utils.fasta import read_fasta
 
@@ -57,6 +58,37 @@ def _args(tmp_path, *extra):
 
 def _digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def test_failed_read_manifest_is_attached_without_promoting_read_failure_to_isolate_failure(tmp_path):
+    failed_reads = _tsv(tmp_path / 'failed_read_manifest.tsv', [
+        {'SequenceID': 'SANGER_FAIL', 'ReadID': 'SANGER_FAIL_27F', 'SourceFile': 'SANGER_FAIL_27F.ab1',
+         'QCClass': 'FAIL_QC', 'Status': 'filtered', 'Reasons': 'trimmed_length_lt_100'},
+        {'SequenceID': 'SANGER_PASS', 'ReadID': 'SANGER_PASS_1492R', 'SourceFile': 'SANGER_PASS_1492R.ab1',
+         'QCClass': 'FAIL_QC', 'Status': 'filtered', 'Reasons': 'mean_q_lt_20'},
+    ])
+    results = [
+        {'batch': {'partner_id': 'UKZN', 'dataset': 'UKZN_02'},
+         'failed_read_manifest': str(failed_reads),
+         'qc_rows': [
+             {'SequenceID': 'SANGER_FAIL', 'QCClass': 'FAIL_QC', 'Reasons': 'no_output_sequence'},
+             {'SequenceID': 'SANGER_PASS', 'QCClass': 'PASS_HIGH_CONFIDENCE', 'Reasons': ''},
+         ]},
+    ]
+
+    read_rows, failure_reasons = assistant_workflows._cohort_attach_failed_read_evidence(results)
+
+    assert len(read_rows) == 2
+    assert all(row['PartnerID'] == 'UKZN' and row['Dataset'] == 'UKZN_02' for row in read_rows)
+    failed, passed = results[0]['qc_rows']
+    assert failed['FailedReadCount'] == 1
+    assert failed['FailedReadIDs'] == 'SANGER_FAIL_27F'
+    assert 'trimmed_length_lt_100' in failed['ReadFailureReasons']
+    assert 'SANGER_FAIL_27F' in failed['Reasons']
+    assert passed['FailedReadCount'] == 1
+    assert passed['ReadEvidenceStatus'] == 'FAILED_READS_PRESENT'
+    assert set(failure_reasons) == {'SANGER_FAIL'}
+    assert 'SANGER_FAIL_27F' in failure_reasons['SANGER_FAIL']
 
 
 def test_manifest_requires_only_modality_fields_and_resolves_relative_paths(tmp_path):
@@ -208,3 +240,45 @@ def test_prepare_preserves_existing_review_decisions_on_rerun(tmp_path, monkeypa
                                    '--cohort-prepare-only'))
     again = {r['sequence_id']: r for r in csv.DictReader(open(template), delimiter='\t')}
     assert again['P2']['decision'] == 'REJECT' and again['P2']['reviewer'] == 'NJ'
+
+
+def test_maldi_only_batch_registers_project_member_without_marker_evidence(tmp_path):
+    from branchmanager.commands.assistant_workflows import (
+        _cohort_maldi_member_ids, _cohort_register_and_import,
+    )
+
+    db = Database(str(tmp_path / 'maldi_only.sqlite'))
+    db.initialise()
+    maldi = _tsv(tmp_path / 'maldi_only.tsv', [{
+        'sequence_id': 'MALDI_001', 'partner_id': 'PM',
+        'taxon_name': 'Bacillus subtilis', 'taxonomic_rank': 'species',
+    }])
+    batch = {
+        'partner_id': 'PM', 'dataset': 'PartnerM', 'input_type': 'maldi_only',
+        'maldi_file': str(maldi), 'partner_workbook': '',
+        'partner_workbook_sheet': 'Bulk Upload Template',
+        'genome_dir': '', 'genome_metadata': '', 'genome_id_isolate_id': False,
+    }
+
+    member_ids = _cohort_maldi_member_ids(batch, db)
+    assert member_ids == ['MALDI_001']
+    reports = _cohort_register_and_import(
+        db, [batch], {member_id: 'PartnerM' for member_id in member_ids},
+        tmp_path / 'reports',
+    )
+
+    assert set(db.get_all_ids()) == {'MALDI_001'}
+    with db.connect() as conn:
+        sequence = conn.execute(
+            "SELECT sequence, dataset FROM sequences WHERE id='MALDI_001'"
+        ).fetchone()
+        maldi_count = conn.execute(
+            "SELECT COUNT(*) FROM maldi_identifications WHERE sequence_id='MALDI_001'"
+        ).fetchone()[0]
+        marker_sequence_count = conn.execute(
+            "SELECT COUNT(*) FROM sequences WHERE id='MALDI_001' AND TRIM(sequence) != ''"
+        ).fetchone()[0]
+    assert sequence == ('', 'PartnerM')
+    assert maldi_count == 1
+    assert marker_sequence_count == 0
+    assert reports['maldi'] and Path(reports['maldi'][0]).is_file()

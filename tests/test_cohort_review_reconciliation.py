@@ -72,6 +72,41 @@ def test_reconciliation_fails_and_reports_mismatch_and_missing_ids(tmp_path):
     assert report['missing_from_template'] == ['B']
     assert report['unexpected_in_template'] == ['C']
     assert report['decision_mismatches'][0]['sequence_id'] == 'A'
+    assert report['missing_decided_ids'] == ['B']
+
+
+def test_reconciliation_checks_decision_metadata_and_valid_manual_read(tmp_path):
+    source = _write_tsv(tmp_path / 'source.tsv', [{
+        'sequence_id': 'A', 'decision': 'APPROVE', 'reviewer': 'Old reviewer',
+        'reviewed_at': '2026-01-01', 'notes': 'keep this', 'selected_read_id': 'read1',
+        'read_selection_source': 'MANUAL',
+    }])
+    template = _write_tsv(tmp_path / 'template.tsv', [{
+        'sequence_id': 'A', 'decision': 'APPROVE', 'reviewer': 'New reviewer',
+        'reviewed_at': '2026-01-01', 'notes': 'keep this', 'selected_read_id': 'read2',
+        'read_selection_source': 'AUTO_LONGEST_USABLE_READ',
+        'fallback_read_options': '[{"read_id":"read1"},{"read_id":"read2"}]',
+    }])
+    with pytest.raises(SystemExit, match='do not reconcile'):
+        cli_core._cohort_reconcile_review_decisions(source, template, tmp_path)
+    report = json.loads((tmp_path / 'cohort_review_reconciliation.json').read_text())
+    assert report['metadata_mismatches'][0]['field'] == 'reviewer'
+    assert any(item['field'] == 'selected_read_id' for item in report['metadata_mismatches'])
+
+
+def test_reconciliation_reports_stale_manual_read_without_calling_it_data_loss(tmp_path):
+    source = _write_tsv(tmp_path / 'source.tsv', [{
+        'sequence_id': 'A', 'decision': '', 'selected_read_id': 'old', 'read_selection_source': 'MANUAL',
+    }])
+    template = _write_tsv(tmp_path / 'template.tsv', [{
+        'sequence_id': 'A', 'decision': '', 'selected_read_id': 'new',
+        'read_selection_source': 'AUTO_LONGEST_USABLE_READ', 'fallback_read_options': '[{"read_id":"new"}]',
+    }])
+    report = cli_core._cohort_reconcile_review_decisions(source, template, tmp_path)
+    assert report['status'] == 'PASS'
+    assert report['stale_manual_read_selections'] == [{
+        'sequence_id': 'A', 'previous_read_id': 'old', 'current_read_id': 'new',
+    }]
 
 
 def test_prepare_auto_restores_release_decisions_and_audits(tmp_path, monkeypatch):

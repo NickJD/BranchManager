@@ -893,6 +893,48 @@ def write_quarterly_review_reports(outdir: str | Path, round_id: str, rows: List
         writer.writeheader()
         writer.writerows(row for row in prepared if row.get('role') in {'PRIMARY', 'BACKUP'})
 
+    change_path = output / 'selection_changes.tsv'
+    previous_rows = parameters.get('_previous_selection_rows') or {}
+    change_fields = ['sequence_id', 'partner_id', 'change_type', 'previous_role', 'current_role',
+                     'previous_rank', 'current_rank',
+                     'previous_round_id', 'current_round_id', 'previous_commitment', 'current_commitment',
+                     'previous_reason', 'current_reason']
+    changes = []
+    current_by_id = {str(row.get('sequence_id') or ''): row for row in prepared}
+    for sid in (sorted(set(previous_rows) | set(current_by_id)) if previous_rows else []):
+        old, current = previous_rows.get(sid), current_by_id.get(sid)
+        old_commit = old.get('role') in {'ALREADY_SELECTED', 'ALREADY_SEQUENCED'} if old else False
+        new_commit = current.get('role') in {'ALREADY_SELECTED', 'ALREADY_SEQUENCED'} if current else False
+        if old is None:
+            kind = 'NEW_ISOLATE'
+        elif current is None:
+            kind = 'REMOVED_ISOLATE'
+        elif (old.get('role') != current.get('role') or old_commit != new_commit
+              or old.get('round_rank') != current.get('round_rank')
+              or old.get('backup_rank') != current.get('backup_rank')):
+            kind = 'SELECTION_CHANGED'
+        else:
+            continue
+        changes.append({
+            'sequence_id': sid,
+            'partner_id': (current or old).get('partner_id', ''),
+            'change_type': kind,
+            'previous_role': old.get('role', '') if old else '',
+            'current_role': current.get('role', '') if current else '',
+            'previous_rank': old.get('round_rank', old.get('backup_rank', '')) if old else '',
+            'current_rank': current.get('round_rank', current.get('backup_rank', '')) if current else '',
+            'previous_round_id': parameters.get('_previous_round_id', ''),
+            'current_round_id': round_id,
+            'previous_commitment': str(old_commit),
+            'current_commitment': str(new_commit),
+            'previous_reason': old.get('recommendation_reason', '') if old else '',
+            'current_reason': current.get('recommendation_reason', '') if current else '',
+        })
+    with open(change_path, 'w', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=change_fields, delimiter='\t', extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(changes)
+
     manifest = output / 'quarterly_review_manifest.tsv'
     counts = defaultdict(int)
     for row in prepared:
@@ -902,7 +944,11 @@ def write_quarterly_review_reports(outdir: str | Path, round_id: str, rows: List
         writer.writerow(['Parameter', 'Value'])
         writer.writerow(['RoundID', round_id])
         for key in sorted(parameters):
+            if key.startswith('_'):
+                continue
             writer.writerow([key, parameters[key]])
+        writer.writerow(['PreviousRoundID', parameters.get('_previous_round_id', '') or 'NONE'])
+        writer.writerow(['SelectionChanges', len(changes)])
         for role in (
             'PRIMARY', 'BACKUP', 'REVIEW', 'NOT_SELECTED', 'PANGENOME_BOUNDARY_REVIEW', 'BASELINE_REDUNDANT',
             'ALREADY_SELECTED', 'ALREADY_SEQUENCED',
@@ -910,4 +956,5 @@ def write_quarterly_review_reports(outdir: str | Path, round_id: str, rows: List
             writer.writerow([f'{role}Count', counts[role]])
         writer.writerow(['ScientificScope', 'Marker-gene diversity expansion; confirm strain diversity with genome-derived ANI/phylogenomics'])
 
-    return {'summary': str(summary), 'selected': str(selected), 'manifest': str(manifest)}
+    return {'summary': str(summary), 'selected': str(selected), 'manifest': str(manifest),
+            'changes': str(change_path)}
