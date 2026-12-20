@@ -1,4 +1,4 @@
-"""Focused tests for multi-hit near-best taxonomy resolution."""
+"""Focused tests for shared-core taxonomy delegation and Sanger read concordance."""
 from __future__ import annotations
 
 import importlib.util
@@ -48,63 +48,6 @@ def parse_taxonomy(lineage: str) -> dict[str, str]:
             rank, value = item.split("__", 1)
             result[rank] = value
     return result
-
-
-def hit(target: str, identity: float, taxonomy: str) -> dict:
-    return {"target": target, "identity": identity, "taxonomy": taxonomy}
-
-
-def test_near_best_hits_agreeing_at_genus_resolve_genus():
-    result = module._resolve_near_best_taxonomy([
-        hit("ref1", 99.90, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina;s__Sarcina perfringens"),
-        hit("ref2", 99.75, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina;s__Sarcina sp."),
-        hit("ref3", 99.70, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina;s__Sarcina intestinalis"),
-    ], parse_taxonomy)
-    assert result["assigned_rank"] in {"g", "s"}
-    assert "g__Sarcina" in result["taxonomy"]
-    assert result["status"] == "PROVISIONAL"
-    assert len(result["near_best_hits"]) == 3
-
-
-def test_near_best_hits_disagreeing_at_genus_fall_back_to_family():
-    result = module._resolve_near_best_taxonomy([
-        hit("ref1", 99.90, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina"),
-        hit("ref2", 99.80, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina"),
-        hit("ref3", 99.70, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__OtherGenus"),
-        hit("ref4", 99.60, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__OtherGenus"),
-    ], parse_taxonomy)
-    assert result["assigned_rank"] == "f"
-    assert result["taxonomy"].endswith("f__Clostridiaceae")
-    assert result["status"] == "PROVISIONAL"
-
-
-def test_near_best_hits_without_shared_family_do_not_force_a_genus():
-    result = module._resolve_near_best_taxonomy([
-        hit("ref1", 99.90, "d__Bacteria;p__Bacillota;c__Negativicutes;o__Veillonellales;f__Veillonellaceae;g__Veillonella"),
-        hit("ref2", 99.60, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina"),
-    ], parse_taxonomy)
-    assert result["assigned_rank"] in {"o", "c", "p", "d", "NA"}
-    assert result["status"] != "RESOLVED"
-
-
-def test_distant_lower_identity_hit_does_not_override_best_genus():
-    result = module._resolve_near_best_taxonomy([
-        hit("ref1", 99.90, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina"),
-        hit("ref1b", 99.85, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina"),
-        hit("ref1c", 99.80, "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina"),
-        hit("ref2", 99.00, "d__Bacteria;p__Bacillota;c__Negativicutes;o__Veillonellales;f__Veillonellaceae;g__Veillonella"),
-    ], parse_taxonomy)
-    assert len(result["near_best_hits"]) == 3
-    assert "g__Sarcina" in result["taxonomy"]
-
-
-def test_unmapped_near_best_taxonomy_is_not_reported_as_genus():
-    result = module._resolve_near_best_taxonomy([
-        hit("ref1", 99.90, ""),
-    ], parse_taxonomy)
-    assert result["assigned_rank"] == "NA"
-    assert result["status"] == "TAXONOMY_UNMAPPED"
-    assert result["taxonomy"] == ""
 
 
 def make_read(read_id: str, sequence_id: str):
@@ -192,94 +135,80 @@ def test_one_unclassified_read_does_not_hide_two_read_agreement():
     assert result["compared_rank"] == "genus"
 
 
-def test_screen_function_runs_multi_hit_search_and_writes_audit_files(tmp_path, monkeypatch):
+def test_screen_function_delegates_all_selected_databases_to_core_and_writes_reports(tmp_path, monkeypatch):
     import csv
-    from types import SimpleNamespace
+
+    reference = tmp_path / "gtdb.fasta"
+    reference.write_text(">r1\nACGT\n", encoding="utf-8")
+    silva_reference = tmp_path / "silva.fasta"
+    silva_reference.write_text(">r2\nACGT\n", encoding="utf-8")
+    calls = {}
+
+    class FakeClassifier:
+        CLASSIFICATION_SEARCH_TIERS = ((98.0, 95.0), (97.0, 95.0))
+        DIAGNOSTIC_SEARCH_TIERS = ((90.0, 85.0),)
+        CLASSIFICATION_MIN_CANDIDATES = 3
+        TAXONOMY_CONSENSUS_MIN_SUPPORT = 0.70
+        TAXONOMY_CONSENSUS_MIN_LEAD = 0.20
+
+        @staticmethod
+        def run_all_classifications(**kwargs):
+            calls.update(kwargs)
+            core_out = Path(kwargs["outdir"])
+            core_out.mkdir(parents=True, exist_ok=True)
+            results = {}
+            for db_name, target, taxonomy in (
+                ("GTDB", "gtdb_ref", "d__Bacteria;p__Bacillota;g__Sarcina"),
+                ("SILVA", "silva_ref", "d__Bacteria;p__Bacillota;g__Sarcina"),
+            ):
+                results[db_name] = {
+                    "read_a": (target, 99.8, taxonomy, None, 100.0, 98.0, 1000, 1000, 1020, 2, 0,
+                               "PROVISIONAL", 80.0, 60.0, "g", "STANDARD_LADDER", 2, "HIGH", "MODERATE", "core result"),
+                    "read_b": (target, 99.7, taxonomy, None, 99.0, 97.0, 990, 1000, 1020, 3, 0,
+                               "PROVISIONAL", 80.0, 60.0, "g", "STANDARD_LADDER", 2, "HIGH", "MODERATE", "core result"),
+                }
+                safe = db_name
+                (core_out / f"classification_supporting_hits_{safe}.tsv").write_text(
+                    "Query\tTarget\tIdentity\tQueryCoverage\tTargetCoverage\tAlignmentLength\tTaxonomy\tNearBest\tEvidenceTier\tRank\n"
+                    f"read_a\t{target}\t99.8\t100\t98\t1000\t{taxonomy}\tYES\tSTANDARD_LADDER\t1\n"
+                    f"read_b\t{target}\t99.7\t99\t97\t990\t{taxonomy}\tYES\tSTANDARD_LADDER\t1\n",
+                    encoding="utf-8",
+                )
+                (core_out / f"taxonomy_{safe}.tsv").write_text("ID\tTaxon\nread_a\t" + taxonomy + "\n", encoding="utf-8")
+            primary = core_out / "taxonomy_GTDB.tsv"
+            return str(primary), results
 
     pipeline = types.ModuleType("branchmanager.pipeline")
-    taxonomy_module = types.ModuleType("branchmanager.taxonomy")
-    taxonomy_module.parse_taxon_string = parse_taxonomy
-
-    taxonomy_map = {
-        "ref_a": "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina",
-        "ref_a2": "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina",
-        "ref_a3": "d__Bacteria;p__Bacillota;c__Clostridia;o__Eubacteriales;f__Clostridiaceae;g__Sarcina",
-        "ref_b": "d__Bacteria;p__Bacillota;c__Negativicutes;o__Veillonellales;f__Veillonellaceae;g__Veillonella",
-        "ref_b2": "d__Bacteria;p__Bacillota;c__Negativicutes;o__Veillonellales;f__Veillonellaceae;g__Veillonella",
-        "ref_b3": "d__Bacteria;p__Bacillota;c__Negativicutes;o__Veillonellales;f__Veillonellaceae;g__Veillonella",
-    }
-
-    def parse_match(parts):
-        if len(parts) < 14:
-            return None
-        return {
-            "query": parts[0], "target": parts[1], "identity": float(parts[2]),
-            "alignment_length": int(parts[3]), "query_coverage": float(parts[12]),
-            "target_coverage": float(parts[13]),
-        }
-
-    classify = types.ModuleType("branchmanager.pipeline.classify")
-    classify.VSEARCH_USERFIELDS = "query+target+id+alnlen+mism+gaps+qlo+qhi+tlo+thi+ql+tl+qcov+tcov"
-    classify._ensure_uncompressed = lambda path, outdir, out_name: path
-    classify._load_taxa_map = lambda path: taxonomy_map
-    classify._load_taxa_map_from_reference_fasta = lambda path: (taxonomy_map, [])
-    classify._vsearch_safe_query = lambda path, outdir: (str(path), {"q0": "read_a", "q1": "read_b"})
-    classify._parse_vsearch_match = parse_match
-    classify._lookup_tax = lambda target, mapping: (mapping.get(target), None)
-    classify.validate_reference_taxonomy_consistency = lambda ref, taxa: []
-    classify.write_reference_taxonomy_warnings = lambda outdir, rows: None
-    pipeline.classify = classify
+    pipeline.classify = FakeClassifier
     branchmanager.pipeline = pipeline
     sys.modules["branchmanager.pipeline"] = pipeline
-    sys.modules["branchmanager.pipeline.classify"] = classify
-    sys.modules["branchmanager.taxonomy"] = taxonomy_module
 
-    commands = []
-    raw_lines = [
-        "q0\tref_a\t99.80\t1000\t2\t0\t1\t1000\t1\t1500\t1000\t1500\t100.00\t66.67",
-        "q0\tref_a2\t99.70\t1000\t3\t0\t1\t1000\t1\t1500\t1000\t1500\t100.00\t66.67",
-        "q0\tref_a3\t99.65\t1000\t4\t0\t1\t1000\t1\t1500\t1000\t1500\t100.00\t66.67",
-        "q1\tref_b\t99.80\t1000\t2\t0\t1\t1000\t1\t1500\t1000\t1500\t100.00\t66.67",
-        "q1\tref_b2\t99.70\t1000\t3\t0\t1\t1000\t1\t1500\t1000\t1500\t100.00\t66.67",
-        "q1\tref_b3\t99.65\t1000\t4\t0\t1\t1000\t1\t1500\t1000\t1500\t100.00\t66.67",
-    ]
-
-    def fake_run(command, capture_output, text, check):
-        commands.append(command)
-        if "--usearch_global" in command:
-            outpath = Path(command[command.index("--userout") + 1])
-            outpath.write_text("\n".join(raw_lines) + "\n")
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="vsearch v2.30.0\n", stderr="")
-
-    monkeypatch.setattr(module.subprocess, "run", fake_run)
     output_dir = tmp_path / "paper_trail"
     output_dir.mkdir()
     trimmed_fasta = output_dir / "trimmed.fasta"
-    trimmed_fasta.write_text(">read_a\nAAAA\n>read_b\nCCCC\n")
+    trimmed_fasta.write_text(">read_a\nAAAA\n>read_b\nCCCC\n", encoding="utf-8")
     reads = [make_read("read_a", "isolate_1"), make_read("read_b", "isolate_1")]
+    databases = [
+        {"name": "GTDB", "reference_fasta": str(reference), "taxonomy_table": "", "enabled": True, "primary": True},
+        {"name": "SILVA", "reference_fasta": str(silva_reference), "taxonomy_table": "", "enabled": True, "primary": False},
+    ]
 
     results, report_path = module._screen_primer_read_taxonomy(
         reads, trimmed_fasta, output_dir,
-        ref_fasta="reference.fasta", taxa_tsv="taxonomy.tsv", threads=2,
+        ref_fasta=str(reference), taxa_tsv=None, threads=2, taxonomy_databases=databases,
     )
 
-    search_command = commands[0]
-    assert search_command[search_command.index("--maxaccepts") + 1] == "20"
-    assert search_command[search_command.index("--maxrejects") + 1] == "256"
-    assert search_command[search_command.index("--maxhits") + 1] == "20"
-    assert results["isolate_1"]["status"] == "CONFLICT"
+    assert calls["primary_name"] == "GTDB"
+    assert calls["alt_refs"] == [(str(silva_reference), None, "SILVA")]
+    assert calls["threads"] == 2
+    assert results["isolate_1"]["status"] == "CONCORDANT"
     assert Path(report_path).is_file()
-
     screen_dir = output_dir / "read_taxonomy_screen"
-    assert (screen_dir / "read_taxonomy_hits.tsv").is_file()
-    assert (screen_dir / "taxonomy_screen_policy.tsv").is_file()
-    with open(screen_dir / "taxonomy_screen_policy.tsv") as handle:
-        policy = next(csv.DictReader(handle, delimiter="\t"))
-    assert policy["MaxAccepts"] == "20"
-    assert policy["MaxRejects"] == "256"
-    assert policy["MaxHits"] == "20"
-    with open(screen_dir / "taxonomy.tsv") as handle:
+    assert (screen_dir / "taxonomy_all_databases.tsv").is_file()
+    assert (screen_dir / "read_taxonomy_hits_all_databases.tsv").is_file()
+    assert (screen_dir / "databases" / "GTDB" / "taxonomy.tsv").is_file()
+    assert (screen_dir / "databases" / "SILVA" / "taxonomy.tsv").is_file()
+    with (screen_dir / "taxonomy_all_databases.tsv").open(encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
-    assert len(rows) == 2
-    assert rows[0]["TaxonomySupport"] == "MULTIPLE_NEAR_BEST_HITS_AGREE_AT_GENUS"
+    assert len(rows) == 4
+    assert {row["Database"] for row in rows} == {"GTDB", "SILVA"}

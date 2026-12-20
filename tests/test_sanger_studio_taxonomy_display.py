@@ -24,6 +24,19 @@ def load_backend_helpers(names):
 
 
 class StudioTaxonomyDisplayTests(unittest.TestCase):
+    def test_select_sample_does_not_write_to_removed_taxonomy_status_element(self):
+        html = HTML.read_text(encoding="utf-8")
+        self.assertIn('id="onboardingTaxonomyStatus"', html)
+        self.assertNotIn("$('#sampleTaxonomyStatus').textContent", html)
+
+    def test_ui_defines_onboarding_renderer_before_initialisation(self):
+        html = HTML.read_text(encoding="utf-8")
+        renderer = "function renderOnboardingTaxonomyState(data)"
+        self.assertIn(renderer, html)
+        self.assertLess(html.index(renderer), html.index("async function init()"))
+        self.assertIn('id="onboardingTaxonomyStatus"', html)
+        self.assertIn('id="onboardingTaxonomyDetails"', html)
+
     def test_inspection_serialises_per_read_summary_and_candidate_hits(self):
         names = {"_is_within", "_normalise_key", "_table_delimiter", "_read_tsv", "_row_get", "_read_report_row", "_parse_fallback_read_options", "_serialise_inspection"}
         ns = load_backend_helpers(names)
@@ -60,6 +73,13 @@ class StudioTaxonomyDisplayTests(unittest.TestCase):
                 "OTHER\trefC\t99.0\t99.0\t99.0\t900\tg__Other\tyes\tyes\t0.0\n",
                 encoding="utf-8",
             )
+            alternative = screen / "databases" / "SILVA_144"
+            alternative.mkdir(parents=True)
+            (alternative / "taxonomy.tsv").write_text("ID\tTaxon\nJTQ765\tg__Sarcina\n", encoding="utf-8")
+            (alternative / "read_taxonomy_hits.tsv").write_text("ReadID\tTargetID\nJTQ765\tsilva_ref\n", encoding="utf-8")
+            (alternative / "read_taxonomy_concordance.tsv").write_text(
+                "SequenceID\tConcordanceStatus\nQUB_0289\tCONCORDANT\n", encoding="utf-8",
+            )
             output = {
                 "assembly_tsv": str(job / "assembly.tsv"),
                 "read_qc_tsv": str(job / "read_qc.tsv"),
@@ -76,7 +96,10 @@ class StudioTaxonomyDisplayTests(unittest.TestCase):
             self.assertEqual(len(result["taxonomy_hits"]), 3)
             self.assertNotIn("OTHER", {row["ReadID"] for row in result["taxonomy_hits"]})
             labels = {item["label"] for item in result["files"]}
-            self.assertIn("Per-read taxonomy reference hits", labels)
+            self.assertIn("Primary-database per-read reference hits", labels)
+            self.assertIn("SILVA_144: per-read assignments", labels)
+            self.assertIn("SILVA_144: per-read reference hits", labels)
+            self.assertIn("SILVA_144: read concordance", labels)
 
     def test_tsv_with_json_commas_keeps_tab_delimiter_and_serialises_assembly_row(self):
         ns = load_backend_helpers({"_table_delimiter", "_read_tsv", "_normalise_key", "_row_get", "_read_report_row"})
@@ -147,7 +170,7 @@ class StudioTaxonomyDisplayTests(unittest.TestCase):
                 ns["_read_report_row"](report, "QUB_9999")
 
     def test_project_assistant_config_supplies_default_reference(self):
-        ns = load_backend_helpers({"_resolve_config_path", "_discover_taxonomy_screen_settings"})
+        ns = load_backend_helpers({"_resolve_config_path", "_taxonomy_database_safe_name", "_discover_taxonomy_screen_settings"})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "Taxa_Databases" / "GTDB").mkdir(parents=True)
@@ -163,19 +186,61 @@ class StudioTaxonomyDisplayTests(unittest.TestCase):
             self.assertEqual(found["screen_taxa"], "")
             self.assertTrue(found["config_path"].endswith("Rumen_Gateway_Assistant.json"))
 
+    def test_project_assistant_config_exposes_alternative_taxonomy_databases(self):
+        ns = load_backend_helpers({"_resolve_config_path", "_taxonomy_database_safe_name", "_discover_taxonomy_screen_settings"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database_dir = root / "Taxa_Databases"
+            database_dir.mkdir()
+            gtdb = database_dir / "gtdb_r232.fna"
+            silva = database_dir / "silva_144.fna"
+            ncbi = database_dir / "ncbi_16s.fna"
+            for reference in (gtdb, silva, ncbi):
+                reference.write_text(">ref\nACGT\n", encoding="utf-8")
+            config = {
+                "project_directory": str(root),
+                "defaults": {"assistant": {
+                    "ref": "Taxa_Databases/gtdb_r232.fna",
+                    "ref_name": "GTDB_r232",
+                    "alt_ref": ["Taxa_Databases/silva_144.fna", "Taxa_Databases/ncbi_16s.fna"],
+                    "alt_ref_name": ["SILVA_144", "NCBI_16S"],
+                }},
+            }
+            (root / "Rumen_Gateway_Assistant.json").write_text(json.dumps(config), encoding="utf-8")
+            found = ns["_discover_taxonomy_screen_settings"](root)
+            databases = found["taxonomy_databases"]
+            assert [row["name"] for row in databases] == ["GTDB_r232", "SILVA_144", "NCBI_16S"]
+            assert databases[0]["enabled"] is True and databases[0]["primary"] is True
+            assert all(row["enabled"] is False for row in databases[1:])
+            assert found["screen_ref"] == str(gtdb.resolve())
+
     def test_frontend_renders_candidate_hits_and_uses_taxonomy_settings(self):
         html = HTML.read_text(encoding="utf-8")
         self.assertIn('id="taxonomyResults"', html)
         self.assertIn('function renderTaxonomyResults(r)', html)
         self.assertIn("x.NearBest", html)
         self.assertIn("browserTaxRefInput", html)
-        self.assertIn("/api/set-taxonomy-screen", html)
+        self.assertIn("/api/set-taxonomy-databases", html)
         self.assertIn("id=\"runBtnSidebar\"", html)
         self.assertIn('id="chooseInputFolderBtn"', html)
         self.assertIn('id="shutdownBtn"', html)
         self.assertNotIn('id="chooseOnboardingResultsBtn"', html)
         self.assertIn('automatically detects Assistant cohort outputs, standalone sample maps, or raw AB1/ABI chromatograms', html)
 
+
+
+    def test_gg2_external_taxonomy_mapping_is_explicit_and_required_in_ui(self):
+        html = HTML.read_text(encoding="utf-8")
+        self.assertIn("Taxonomy mapping table (REQUIRED for GG2; FASTA-header fallback is not supported)", html)
+        self.assertIn("EXTERNAL TAXONOMY TABLE REQUIRED — MISSING; FASTA-header fallback disabled", html)
+        self.assertIn("GG2 requires the separate 2024.09.taxonomy.id.tsv.gz mapping table", html)
+
+    def test_process_all_blocks_unsaved_taxonomy_database_editor_draft(self):
+        html = HTML.read_text(encoding="utf-8")
+        process_all = html[html.index("async function processAll(){"):html.index("async function rebuildFinalCohortOutputs()")]
+        self.assertIn("taxonomyEditorDraftState()", process_all)
+        self.assertIn("Taxonomy database editor contains unsaved changes", process_all)
+        self.assertIn("FASTA-header taxonomy fallback is disabled", process_all)
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,9 +13,11 @@ import csv
 import copy
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import re
+import shutil
 import threading
 import urllib.parse
 import uuid
@@ -23,6 +25,9 @@ import webbrowser
 import zipfile
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Public alias retained for the Studio server test/integration seam.
+HTTPServer = ThreadingHTTPServer
 from pathlib import Path
 
 from branchmanager.pipeline import paper_trail
@@ -158,6 +163,48 @@ def _read_tsv(path: str | Path) -> list[dict[str, str]]:
 def _write_tsv(path: Path, fieldnames: list[str], rows: list[dict[str, str]]) -> None:
     from branchmanager.utils.io import write_tsv
     write_tsv(path, fieldnames, rows)
+
+
+def _atomic_write_tsv(path: Path, fieldnames: list[str], rows: list[dict[str, object]]) -> None:
+    """Write a TSV atomically so a partially written review file is never exposed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    try:
+        with temporary.open('w', newline='', encoding='utf-8') as handle:
+            writer = csv.DictWriter(
+                handle, fieldnames=fieldnames, delimiter='\t',
+                extrasaction='ignore', lineterminator='\n',
+            )
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _atomic_write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
+    """Write FASTA records atomically, retaining full canonical headers."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    try:
+        with temporary.open('w', encoding='utf-8') as handle:
+            for header, sequence in records:
+                handle.write(f'>{header}\n')
+                sequence = ''.join(str(sequence).split()).upper()
+                for offset in range(0, len(sequence), 70):
+                    handle.write(sequence[offset:offset + 70] + '\n')
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_fasta_records(path: str | Path) -> list[tuple[str, str]]:
+    """Read FASTA records without truncating canonical IDs containing spaces."""
+    return [
+        (str(header).strip(), ''.join(str(sequence).split()).upper())
+        for header, sequence in paper_trail.read_fasta(str(path))
+        if str(header).strip() and str(sequence).strip()
+    ] if Path(path).is_file() else []
 
 
 def _read_id_from_path(value: object) -> str:
@@ -324,11 +371,12 @@ def _iter_input_files(root: Path, suffixes: set[str], *, limit: int = 50000):
     }
     found = 0
     visited_directories = 0
+    root = Path(root).expanduser().resolve()
     for current, directories, filenames in os.walk(root):
         visited_directories += 1
         if visited_directories > 10000:
             return
-        relative_depth = len(Path(current).relative_to(root).parts)
+        relative_depth = len(Path(current).resolve().relative_to(root).parts)
         directories[:] = sorted(
             name for name in directories
             if name not in ignored and not name.startswith('.')
@@ -751,6 +799,27 @@ def _read_map(path: str | Path, read_dir: str | Path | None = None) -> list[dict
     return rows
 
 
+def _batch_sample_review_statuses(rows: list[dict[str, str]]) -> list[dict[str, str | bool]]:
+    """Return compact per-isolate QC outcomes for the Studio review list."""
+    statuses = []
+    for row in rows:
+        sequence_id = str(row.get('SequenceID') or row.get('sequence_id') or '').strip()
+        if not sequence_id:
+            continue
+        qc_class = str(row.get('QCClass') or row.get('qc_class') or 'UNKNOWN').strip().upper()
+        statuses.append({
+            'sequence_id': sequence_id,
+            'qc_class': qc_class,
+            'status': str(row.get('Status') or row.get('status') or '').strip(),
+            'assembly_status': str(row.get('AssemblyStatus') or row.get('assembly_status') or '').strip(),
+            'recommendation': str(row.get('Recommendation') or row.get('recommendation') or '').strip(),
+            'output_length': str(row.get('OutputLength') or row.get('output_length') or '').strip(),
+            'reasons': str(row.get('Reasons') or row.get('reasons') or '').strip(),
+            'needs_review': qc_class != 'PASS_HIGH_CONFIDENCE',
+        })
+    return sorted(statuses, key=lambda item: item['sequence_id'].casefold())
+
+
 def _samples_from_rows(rows: list[dict[str, str]]) -> list[dict]:
     grouped: dict[str, list[dict[str, str]]] = {}
     for row in rows:
@@ -770,7 +839,7 @@ def _samples_from_rows(rows: list[dict[str, str]]) -> list[dict]:
 
 
 def _write_map(path: Path, rows: list[dict[str, str]]) -> None:
-    fields = ['sequence_id', 'file', 'primer', 'direction', 'processing_mode', 'dataset', 'partner_id']
+    fields = ['sequence_id', 'file', 'primer', 'direction', 'processing_mode', 'dataset', 'partner_id', 'filename_match_method', 'workbook_filename']
     with open(path, 'w', newline='', encoding='utf-8') as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter='\t', extrasaction='ignore')
         writer.writeheader()
@@ -847,16 +916,93 @@ def _resolve_config_path(value: object, *, config_dir: Path, project_dir: Path, 
     return None
 
 
-def _discover_taxonomy_screen_settings(root: Path) -> dict[str, str]:
-    """Use the project's Assistant config as the default Studio taxonomy screen.
+def _taxonomy_database_safe_name(value: object) -> str:
+    """Return the filesystem-safe database label used by the core classifier."""
+    return re.sub(r'[^A-Za-z0-9]+', '_', str(value or '')).strip('_') or 'taxonomy_db'
 
-    Sanger Studio remains usable without a config. When the standard Rumen
-    Gateway Assistant config is present in the launch directory, its primary
-    reference and optional taxonomy table are reused so single-isolate
-    inspections apply the same taxonomy screen as Assistant Paper Trail.
+
+def _taxonomy_database_requires_mapping_table(entry: dict[str, object]) -> bool:
+    """Return whether a database is known to require an external taxonomy map.
+
+    GG2 2024.09 FASTA headers identify reference sequences; they do not contain
+    the lineage strings required by the classifier. Its companion taxonomy.id
+    table is therefore mandatory. Identify it by both the database label and
+    the distinctive reference filename/path so renaming the UI entry cannot
+    accidentally enable FASTA-header fallback.
+    """
+    name = _taxonomy_database_safe_name(entry.get('name')).casefold()
+    reference = str(entry.get('reference_fasta') or entry.get('ref') or '')
+    reference_identity = reference.replace('\\', '/').casefold()
+    filename = Path(reference_identity).name
+    is_gg2_label = name == 'gg2' or name.startswith('gg2_')
+    reference_parts = Path(reference_identity).parts
+    is_gg2_reference = (
+        'backbone.full-length' in filename
+        and '2024.09' in filename
+    ) or any(re.fullmatch(r'gg2(?:_[a-z0-9]+)*', part) for part in reference_parts)
+    return is_gg2_label or is_gg2_reference
+
+
+def _taxonomy_database_taxonomy_source(entry: dict[str, object]) -> str:
+    """Describe the effective taxonomy source for one database."""
+    if str(entry.get('taxonomy_table') or entry.get('taxa') or '').strip():
+        return 'EXTERNAL_MAPPING_TABLE'
+    if _taxonomy_database_requires_mapping_table(entry):
+        return 'MISSING_REQUIRED_MAPPING_TABLE'
+    return 'FASTA_HEADERS'
+
+
+def _taxonomy_database_configuration_errors(
+    entries: list[dict[str, object]],
+    *,
+    enabled_only: bool = True,
+) -> list[str]:
+    """Return actionable errors for database-specific taxonomy requirements."""
+    errors: list[str] = []
+    for entry in entries:
+        if enabled_only and not bool(entry.get('enabled', True)):
+            continue
+        if not _taxonomy_database_requires_mapping_table(entry):
+            continue
+        name = str(entry.get('name') or 'GG2')
+        table = str(entry.get('taxonomy_table') or '').strip()
+        if not table:
+            errors.append(
+                f'{name} requires its external taxonomy mapping table. '
+                'GG2 reference FASTA headers contain reference IDs, not taxonomy; '
+                'FASTA-header fallback is disabled. Add the matching '
+                '2024.09.taxonomy.id.tsv.gz file and save the database entry.'
+            )
+        elif not Path(table).expanduser().is_file():
+            errors.append(
+                f'{name} taxonomy mapping table does not exist: {table}. '
+                'Re-upload the GG2 2024.09 taxonomy.id table and save the database entry.'
+            )
+    return errors
+
+
+def _validate_taxonomy_database_configuration(
+    entries: list[dict[str, object]],
+    *,
+    enabled_only: bool = True,
+) -> None:
+    """Raise before processing if an enabled database lacks its required map."""
+    errors = _taxonomy_database_configuration_errors(entries, enabled_only=enabled_only)
+    if errors:
+        raise ValueError('Taxonomy database configuration is incomplete:\\n- ' + '\\n- '.join(errors))
+
+
+def _discover_taxonomy_screen_settings(root: Path) -> dict[str, object]:
+    """Discover the Assistant primary and alternative taxonomy databases.
+
+    The configured primary database (normally GTDB r232) is enabled by default.
+    Alternative databases are made available in Studio but start disabled so a
+    normal Process All run does not unexpectedly multiply its runtime. Users
+    can explicitly enable any combination in the taxonomy database selector.
     """
     candidates = [
         root / 'Rumen_Gateway_Assistant.json',
+        root / 'configs' / 'Rumen_Gateway_Assistant.json',
         root / 'BranchManager.json',
         root / 'branchmanager.json',
     ]
@@ -887,22 +1033,464 @@ def _discover_taxonomy_screen_settings(root: Path) -> dict[str, str]:
             project_dir = (config_path.parent / project_dir).resolve()
         else:
             project_dir = project_dir.resolve()
-        reference = _resolve_config_path(
+
+        entries: list[dict[str, object]] = []
+        primary = _resolve_config_path(
             assistant.get('ref') or data.get('primary_taxonomy_fasta'),
             config_dir=config_path.parent, project_dir=project_dir, fallback_dir=root,
         )
-        if not reference:
-            continue
-        taxa = _resolve_config_path(
+        primary_taxa = _resolve_config_path(
             assistant.get('taxa') or data.get('primary_taxonomy_table'),
             config_dir=config_path.parent, project_dir=project_dir, fallback_dir=root,
         )
-        return {
-            'screen_ref': str(reference),
-            'screen_taxa': str(taxa) if taxa else '',
-            'config_path': str(config_path),
+        primary_name = str(assistant.get('ref_name') or '').strip()
+        if primary and not primary_name:
+            primary_name = Path(primary).stem
+            primary_name = re.sub(r'_(reps?|ssu_?reps?|16[sS]|rna|nr\d*|seqs?)$', '', primary_name, flags=re.IGNORECASE)
+            primary_name = _taxonomy_database_safe_name(primary_name)[:24] or 'GTDB_r232'
+        if primary:
+            entries.append({
+                'name': primary_name or 'GTDB_r232',
+                'reference_fasta': str(primary),
+                'taxonomy_table': str(primary_taxa) if primary_taxa else '',
+                'enabled': True,
+                'primary': True,
+                'source': 'assistant_primary',
+            })
+
+        alternatives = assistant.get('alt_databases')
+        if isinstance(alternatives, list):
+            alt_rows = alternatives
+        else:
+            refs = assistant.get('alt_ref') or []
+            taxa_values = assistant.get('alt_taxa') or []
+            names = assistant.get('alt_ref_name') or []
+            if isinstance(refs, str): refs = [refs]
+            if isinstance(taxa_values, str): taxa_values = [taxa_values]
+            if isinstance(names, str): names = [names]
+            alt_rows = [
+                {'name': names[i] if i < len(names) else '',
+                 'ref': ref,
+                 'taxa': taxa_values[i] if i < len(taxa_values) else None}
+                for i, ref in enumerate(refs)
+            ]
+        for index, row in enumerate(alt_rows):
+            if not isinstance(row, dict):
+                continue
+            reference = _resolve_config_path(
+                row.get('ref'), config_dir=config_path.parent,
+                project_dir=project_dir, fallback_dir=root,
+            )
+            if not reference:
+                continue
+            taxa = _resolve_config_path(
+                row.get('taxa'), config_dir=config_path.parent,
+                project_dir=project_dir, fallback_dir=root,
+            )
+            name = str(row.get('name') or '').strip()
+            if not name:
+                name = Path(reference).stem
+                name = re.sub(r'_(reps?|ssu_?reps?|16[sS]|rna|nr\d*|seqs?)$', '', name, flags=re.IGNORECASE)
+                name = _taxonomy_database_safe_name(name)[:24] or f'taxonomy_db_{index + 1}'
+            entries.append({
+                'name': name,
+                'reference_fasta': str(reference),
+                'taxonomy_table': str(taxa) if taxa else '',
+                'enabled': False,
+                'primary': False,
+                'source': 'assistant_alternative',
+            })
+
+        if entries:
+            primary_entry = next((item for item in entries if item.get('enabled')), entries[0])
+            return {
+                'screen_ref': str(primary_entry.get('reference_fasta') or ''),
+                'screen_taxa': str(primary_entry.get('taxonomy_table') or ''),
+                'taxonomy_databases': entries,
+                'config_path': str(config_path),
+            }
+    return {'screen_ref': '', 'screen_taxa': '', 'taxonomy_databases': [], 'config_path': ''}
+
+
+def _normalise_taxonomy_database_entries(entries: object) -> list[dict[str, object]]:
+    """Validate named database inputs and retain one explicit primary choice."""
+    if not isinstance(entries, list):
+        raise ValueError('Taxonomy databases must be submitted as a list.')
+    normalised: list[dict[str, object]] = []
+    seen_names: set[str] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ValueError(f'Taxonomy database {index + 1} must be an object.')
+        name = str(entry.get('name') or '').strip()
+        reference_raw = str(entry.get('reference_fasta') or entry.get('ref') or '').strip()
+        taxa_raw = str(entry.get('taxonomy_table') or entry.get('taxa') or '').strip()
+        if not name:
+            raise ValueError(f'Taxonomy database {index + 1} needs a display name.')
+        safe_name = _taxonomy_database_safe_name(name).casefold()
+        if safe_name in seen_names:
+            raise ValueError(f'Database names must be unique after filename normalisation: {name!r}.')
+        seen_names.add(safe_name)
+        if not reference_raw:
+            raise ValueError(f'{name}: select a reference FASTA.')
+        reference = Path(reference_raw).expanduser().resolve()
+        if not reference.is_file():
+            raise ValueError(f'{name}: reference FASTA does not exist: {reference}')
+        taxa = Path(taxa_raw).expanduser().resolve() if taxa_raw else None
+        if taxa_raw and (taxa is None or not taxa.is_file()):
+            raise ValueError(f'{name}: taxonomy mapping table does not exist: {taxa_raw}')
+        enabled = bool(entry.get('enabled', True))
+        normalised_entry = {
+            'name': name,
+            'reference_fasta': str(reference),
+            'taxonomy_table': str(taxa) if taxa else '',
+            'enabled': enabled,
+            'primary': bool(entry.get('primary', False)) and enabled,
+            'source': str(entry.get('source') or 'user'),
         }
-    return {'screen_ref': '', 'screen_taxa': '', 'config_path': ''}
+        normalised_entry['taxonomy_mapping_required'] = _taxonomy_database_requires_mapping_table(normalised_entry)
+        normalised_entry['taxonomy_source'] = _taxonomy_database_taxonomy_source(normalised_entry)
+        normalised.append(normalised_entry)
+
+    enabled_rows = [row for row in normalised if row['enabled']]
+    primary_rows = [row for row in enabled_rows if row['primary']]
+    if len(primary_rows) > 1:
+        raise ValueError('Only one selected taxonomy database can be primary.')
+    if enabled_rows and not primary_rows:
+        enabled_rows[0]['primary'] = True
+    if primary_rows:
+        primary = primary_rows[0]
+        normalised = [primary] + [row for row in normalised if row is not primary]
+    return normalised
+
+
+def _core_classify_fasta(
+    input_fasta: str | Path,
+    outdir: str | Path,
+    databases: list[dict[str, object]],
+    *,
+    threads: int = 4,
+) -> dict[str, object]:
+    """Run Sanger sequences through BranchManager's authoritative classifier.
+
+    This adapter deliberately contains no VSEARCH command, search thresholds,
+    near-best resolver or taxonomic fallback. All those decisions belong to
+    ``pipeline.classify`` and are shared with the core isolate workflow.
+    """
+    from branchmanager.pipeline import classify
+
+    selected = _normalise_taxonomy_database_entries(databases)
+    selected = [item for item in selected if item.get('enabled')]
+    if not selected:
+        raise ValueError('Select at least one taxonomy database before classification.')
+    _validate_taxonomy_database_configuration(selected)
+    if not shutil.which('vsearch'):
+        raise RuntimeError('VSEARCH is required by the core BranchManager classifier but was not found on PATH.')
+    output_dir = Path(outdir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    primary = selected[0]
+    input_fasta_path = Path(input_fasta).expanduser().resolve()
+    if not input_fasta_path.is_file():
+        raise FileNotFoundError(f'Taxonomy query FASTA does not exist: {input_fasta_path}')
+    effective_threads = max(1, int(threads or 1))
+    alt_refs = [
+        (str(item['reference_fasta']), str(item['taxonomy_table']) or None, str(item['name']))
+        for item in selected[1:]
+    ]
+
+    # Keep a self-contained record of the exact inputs used by this classifier
+    # invocation. The parent Sanger batch manifest also records this directory.
+    from branchmanager.run_manifest import RunManifest
+    classification_manifest = RunManifest(output_dir, 'sanger_taxonomy_classification')
+    classification_manifest.add_input(input_fasta_path, role='taxonomy_query_fasta')
+    configuration_record = None
+    configuration_path = ''
+    for parent in (output_dir, *output_dir.parents):
+        config_file = parent / 'taxonomy_databases.json'
+        if config_file.is_file():
+            configuration_path = str(config_file.resolve())
+            configuration_record = classification_manifest.add_input(
+                config_file, role='taxonomy_database_configuration', required=False,
+            )
+            break
+    database_provenance = []
+    for item in selected:
+        safe_name = _taxonomy_database_safe_name(item['name'])
+        reference_record = classification_manifest.add_input(
+            item['reference_fasta'], role=f'taxonomy_reference:{safe_name}',
+        )
+        taxonomy_path = str(item.get('taxonomy_table') or '').strip()
+        taxonomy_record = (
+            classification_manifest.add_input(
+                taxonomy_path, role=f'taxonomy_mapping:{safe_name}',
+            ) if taxonomy_path else None
+        )
+        database_provenance.append({
+            'name': str(item['name']),
+            'enabled': bool(item.get('enabled', True)),
+            'primary': bool(item.get('primary', False)),
+            'source': str(item.get('source') or ''),
+            'taxonomy_source': _taxonomy_database_taxonomy_source(item),
+            'taxonomy_mapping_required': _taxonomy_database_requires_mapping_table(item),
+            'reference_fasta': reference_record,
+            'taxonomy_table': taxonomy_record,
+        })
+    classification_manifest.data['taxonomy_classification'] = {
+        'classifier': 'branchmanager.pipeline.classify.run_all_classifications',
+        'classifier_source_of_truth': 'core BranchManager classifier',
+        'configuration_file': configuration_record or {
+            'path': str(Path(configuration_path).expanduser().resolve()) if configuration_path else '',
+            'source': 'in_memory_or_project_defaults',
+            'exists': False,
+        },
+        'primary_database': str(primary['name']),
+        'threads': effective_threads,
+        'databases': database_provenance,
+    }
+    classification_manifest.write()
+    classification_manifest.add_stage(
+        'classification', 'RUNNING',
+        detail=f'Core multi-database classification across {len(selected)} database(s); primary={primary["name"]}',
+    )
+
+    try:
+        primary_tsv, all_results = classify.run_all_classifications(
+            input_fasta=str(input_fasta_path),
+            outdir=str(output_dir),
+            primary_ref=str(primary['reference_fasta']),
+            primary_taxa=str(primary['taxonomy_table']) or None,
+            primary_name=str(primary['name']),
+            alt_refs=alt_refs,
+            threads=effective_threads,
+            main_db=str(primary['name']),
+        )
+    except Exception as exc:
+        classification_manifest.add_stage('classification', 'FAILED', detail=str(exc))
+        classification_manifest.finish('FAILED', error=exc)
+        raise
+    query_ids = [str(header).strip() for header, _sequence in paper_trail.read_fasta(str(input_fasta))]
+    assignment_rows: list[dict[str, object]] = []
+    per_database: dict[str, dict[str, dict[str, object]]] = {}
+    report_paths: dict[str, str] = {}
+    potential_paths: dict[str, str] = {}
+    for item in selected:
+        name = str(item['name'])
+        safe = _taxonomy_database_safe_name(name)
+        results = all_results.get(name, {})
+        per_database[name] = results
+        rows = []
+        for query_id in query_ids:
+            result = results.get(query_id)
+            if result is None:
+                result = ('NA', 0.0, 'NA', None, None, None, None, None, None, None, None,
+                          'UNRESOLVED', 0.0, 0.0, 'NA', 'NONE', 0, 'NOT_ASSESSED',
+                          'UNRESOLVED', 'No classifier result was returned for this query.')
+            values = list(result)
+            values += [None] * max(0, 20 - len(values))
+            row = {
+                'sequence_id': query_id,
+                'database': name,
+                'best_hit': str(values[0] if values[0] is not None else 'NA'),
+                'best_identity': values[1],
+                'taxonomy': str(values[2] if values[2] is not None else 'NA'),
+                'source_classifier_confidence': values[3],
+                'query_coverage': values[4],
+                'target_coverage': values[5],
+                'alignment_length': values[6],
+                'query_length': values[7],
+                'target_length': values[8],
+                'mismatches': values[9],
+                'gaps': values[10],
+                'assignment_status': str(values[11] or 'UNRESOLVED'),
+                'taxonomy_support_pct': values[12],
+                'taxonomy_lead_pct_points': values[13],
+                'assigned_rank': str(values[14] or 'NA'),
+                'evidence_tier': str(values[15] or 'NONE'),
+                'candidate_count': values[16],
+                'qualified_hit_count': 0,
+                'near_best_hit_count': 0,
+                'alignment_evidence_status': str(values[17] or 'NOT_ASSESSED'),
+                'assignment_evidence_level': str(values[18] or 'UNRESOLVED'),
+                'evidence_interpretation': str(values[19] or ''),
+                'reference_fasta': str(item['reference_fasta']),
+                'taxonomy_table': str(item['taxonomy_table'] or ''),
+                'taxonomy_source': _taxonomy_database_taxonomy_source(item),
+                'taxonomy_mapping_required': _taxonomy_database_requires_mapping_table(item),
+            }
+            rows.append(row)
+            assignment_rows.append(row)
+        report_path = output_dir / f'final_taxonomic_assignments_{safe}.tsv'
+        _write_tsv(report_path, list(rows[0].keys()) if rows else [
+            'sequence_id', 'database', 'best_hit', 'best_identity', 'taxonomy',
+            'source_classifier_confidence', 'query_coverage', 'target_coverage',
+            'alignment_length', 'query_length', 'target_length', 'mismatches',
+            'gaps', 'assignment_status', 'taxonomy_support_pct',
+            'taxonomy_lead_pct_points', 'assigned_rank', 'evidence_tier',
+            'candidate_count', 'alignment_evidence_status',
+            'assignment_evidence_level', 'evidence_interpretation',
+            'reference_fasta', 'taxonomy_table', 'taxonomy_source',
+            'taxonomy_mapping_required',
+        ], rows)
+        report_paths[name] = str(report_path)
+
+        safe_support = output_dir / f'classification_supporting_hits_{safe}.tsv'
+        support_rows = _read_tsv(safe_support) if safe_support.is_file() else []
+        hit_counts: dict[str, dict[str, int]] = {}
+        potential_rows = []
+        for hit in support_rows:
+            query_id = str(hit.get('Query') or '')
+            evidence_tier = str(hit.get('EvidenceTier') or '')
+            is_qualified = not evidence_tier.upper().startswith('DIAGNOSTIC_')
+            counts = hit_counts.setdefault(query_id, {'qualified': 0, 'near_best': 0})
+            if is_qualified:
+                counts['qualified'] += 1
+            if is_qualified and str(hit.get('NearBest') or '').upper() in {'YES', 'TRUE', '1'}:
+                counts['near_best'] += 1
+            potential_rows.append({
+                'sequence_id': query_id,
+                'database': name,
+                'target_id': str(hit.get('Target') or ''),
+                'identity_pct': hit.get('Identity', ''),
+                'query_coverage_pct': hit.get('QueryCoverage', ''),
+                'target_coverage_pct': hit.get('TargetCoverage', ''),
+                'alignment_length': hit.get('AlignmentLength', ''),
+                'taxonomy': hit.get('Taxonomy', ''),
+                'near_best': hit.get('NearBest', ''),
+                'evidence_tier': evidence_tier,
+                'hit_rank': hit.get('Rank', ''),
+                'taxonomy_source': _taxonomy_database_taxonomy_source(item),
+                'taxonomy_mapping_required': _taxonomy_database_requires_mapping_table(item),
+            })
+        for row in rows:
+            counts = hit_counts.get(str(row['sequence_id']), {})
+            row['qualified_hit_count'] = counts.get('qualified', 0)
+            row['near_best_hit_count'] = counts.get('near_best', 0)
+        # Rewrite the per-database assignment report now that evidence hit counts
+        # have been reconciled with the core classifier's persisted support table.
+        _write_tsv(report_path, list(rows[0].keys()) if rows else [
+            'sequence_id', 'database', 'best_hit', 'best_identity', 'taxonomy',
+            'source_classifier_confidence', 'query_coverage', 'target_coverage',
+            'alignment_length', 'query_length', 'target_length', 'mismatches',
+            'gaps', 'assignment_status', 'taxonomy_support_pct',
+            'taxonomy_lead_pct_points', 'assigned_rank', 'evidence_tier',
+            'candidate_count', 'qualified_hit_count', 'near_best_hit_count',
+            'alignment_evidence_status', 'assignment_evidence_level',
+            'evidence_interpretation', 'reference_fasta', 'taxonomy_table',
+            'taxonomy_source', 'taxonomy_mapping_required',
+        ], rows)
+        potential_path = output_dir / f'potential_taxonomic_assignments_{safe}.tsv'
+        _write_tsv(potential_path, [
+            'sequence_id', 'database', 'target_id', 'identity_pct',
+            'query_coverage_pct', 'target_coverage_pct', 'alignment_length',
+            'taxonomy', 'near_best', 'evidence_tier', 'hit_rank',
+            'taxonomy_source', 'taxonomy_mapping_required',
+        ], potential_rows)
+        potential_paths[name] = str(potential_path)
+
+    combined_path = output_dir / 'final_taxonomic_assignments_all_databases.tsv'
+    combined_fields = list(assignment_rows[0].keys()) if assignment_rows else [
+        'sequence_id', 'database', 'best_hit', 'best_identity', 'taxonomy',
+        'source_classifier_confidence', 'query_coverage', 'target_coverage',
+        'alignment_length', 'query_length', 'target_length', 'mismatches',
+        'gaps', 'assignment_status', 'taxonomy_support_pct',
+        'taxonomy_lead_pct_points', 'assigned_rank', 'evidence_tier',
+        'candidate_count', 'alignment_evidence_status',
+        'assignment_evidence_level', 'evidence_interpretation',
+        'reference_fasta', 'taxonomy_table',
+    ]
+    _write_tsv(combined_path, combined_fields, assignment_rows)
+    potential_combined = output_dir / 'potential_taxonomic_assignments_all_databases.tsv'
+    all_potential_rows = []
+    for name, path in potential_paths.items():
+        all_potential_rows.extend(_read_tsv(path))
+    _write_tsv(potential_combined, [
+        'sequence_id', 'database', 'target_id', 'identity_pct',
+        'query_coverage_pct', 'target_coverage_pct', 'alignment_length',
+        'taxonomy', 'near_best', 'evidence_tier', 'hit_rank',
+        'taxonomy_source', 'taxonomy_mapping_required',
+    ], all_potential_rows)
+
+    for name, path in report_paths.items():
+        classification_manifest.add_output(path, role=f'final_taxonomic_assignments:{_taxonomy_database_safe_name(name)}')
+    for name, path in potential_paths.items():
+        classification_manifest.add_output(path, role=f'potential_taxonomic_assignments:{_taxonomy_database_safe_name(name)}')
+    classification_manifest.add_output(combined_path, role='final_taxonomic_assignments_all_databases')
+    classification_manifest.add_output(potential_combined, role='potential_taxonomic_assignments_all_databases')
+    for evidence_path in sorted(output_dir.glob('*.tsv')):
+        if evidence_path == input_fasta_path:
+            continue
+        if evidence_path in {Path(path) for path in report_paths.values()}:
+            continue
+        if evidence_path in {Path(path) for path in potential_paths.values()}:
+            continue
+        if evidence_path in {combined_path, potential_combined}:
+            continue
+        classification_manifest.add_output(evidence_path, role='classifier_evidence')
+    classification_manifest.add_stage(
+        'classification', 'COMPLETE',
+        detail=f'{len(query_ids)} query sequence(s); {len(selected)} database(s)',
+    )
+    classification_manifest.finish('COMPLETE')
+
+    return {
+        'primary_database': str(primary['name']),
+        'primary_taxonomy_tsv': str(primary_tsv),
+        'all_results': all_results,
+        'per_database': per_database,
+        'assignment_rows': assignment_rows,
+        'report_paths': report_paths,
+        'potential_paths': potential_paths,
+        'combined_report': str(combined_path),
+        'combined_potential_report': str(potential_combined),
+        'database_names': [str(item['name']) for item in selected],
+        'classification_manifest': str(classification_manifest.json_path),
+        'database_provenance': database_provenance,
+    }
+
+
+def _core_result_as_summary(result: object, database: dict[str, object]) -> dict[str, object]:
+    """Convert a core-classifier result tuple to Sanger report field names."""
+    values = list(result or [])
+    values += [None] * max(0, 20 - len(values))
+    return {
+        'taxonomy': str(values[2] if values[2] is not None else 'NA'),
+        'assigned_rank': str(values[14] or 'NA'),
+        'status': str(values[11] or 'UNRESOLVED'),
+        'support': str(values[19] or ''),
+        'best_hit': str(values[0] if values[0] is not None else ''),
+        'best_identity': values[1],
+        'source_classifier_confidence': values[3],
+        'best_query_coverage': values[4],
+        'best_target_coverage': values[5],
+        'alignment_length': values[6],
+        'query_length': values[7],
+        'target_length': values[8],
+        'mismatches': values[9],
+        'gaps': values[10],
+        'candidate_count': values[16] or 0,
+        # Core tuple field 16 is the classifier's candidate count, not a
+        # qualified/near-best/supporting-reference count. These are populated
+        # from the persisted supporting-hit table by the adapter.
+        'qualified_hit_count': 0,
+        'near_best_hit_count': 0,
+        'assignment_confidence': str(values[18] or 'UNRESOLVED'),
+        'assignment_basis': str(values[15] or ''),
+        'best_guess_reason': str(values[19] or ''),
+        'consensus_taxonomy': str(values[2] if values[2] is not None else ''),
+        'consensus_assigned_rank': str(values[14] or 'NA'),
+        'consensus_status': str(values[11] or 'UNRESOLVED'),
+        'taxonomy_support_pct': values[12] or 0.0,
+        'taxonomy_lead_pct_points': values[13] or 0.0,
+        'best_guess_supporting_reference_count': '',
+        'best_guess_reference_count': '',
+        'evidence_tier': str(values[15] or 'NONE'),
+        'alignment_evidence_status': str(values[17] or 'NOT_ASSESSED'),
+        'assignment_evidence_level': str(values[18] or 'UNRESOLVED'),
+        'reference_fasta': str(database.get('reference_fasta') or ''),
+        'taxonomy_table': str(database.get('taxonomy_table') or ''),
+        'taxonomy_source': _taxonomy_database_taxonomy_source(database),
+        'taxonomy_mapping_required': _taxonomy_database_requires_mapping_table(database),
+        'database': str(database.get('name') or ''),
+    }
 
 
 def _taxonomy_rank_value(taxonomy: str, rank: str) -> str:
@@ -1134,21 +1722,21 @@ def _attach_pre_screened_taxonomy(
 
     result['taxonomy_screen_requested'] = bool(taxonomy_rows)
     result['taxonomy_data_available'] = bool(taxonomy_rows)
-    result['taxonomy_source'] = 'Assistant onboarding (pre-screened; no VSEARCH rerun)'
+    result['taxonomy_source'] = 'Assistant onboarding (pre-screened core-classifier results; no fresh classification)'
     result['taxonomy_source_root'] = str(onboarding.get('root') or '')
     result['taxonomy_freshness'] = freshness
     if freshness == 'STALE_TRIMMED_SEQUENCE_CHANGED':
         result['taxonomy_staleness_note'] = (
             'The current trimmed sequence differs from the sequence screened during onboarding. '
             'These assignments are historical evidence, not a fresh classification of the current reads. '
-            'Enable the optional VSEARCH re-run to refresh them.'
+            'Enable optional fresh screening with the core BranchManager classifier to refresh them.'
         )
     elif freshness == 'MATCHES_CURRENT_TRIMMED_READS':
         result['taxonomy_staleness_note'] = 'The current trimmed read sequences match the sequences screened during Assistant onboarding.'
     else:
         result['taxonomy_staleness_note'] = (
             'The onboarding output did not contain enough trimmed-sequence provenance to verify freshness. '
-            'Enable the optional VSEARCH re-run if QC/trimming settings have changed.'
+            'Enable optional fresh screening with the core BranchManager classifier if QC/trimming settings have changed.'
         )
     result['taxonomy_concordance'] = comparison['status']
     result['read_taxonomy_assignments'] = comparison['assignments']
@@ -1178,6 +1766,10 @@ def _parse_fallback_read_options(value: object) -> list[dict[str, object]]:
 
 
 def _serialise_inspection(output: dict, sequence_id: str, job_dir: Path, output_root: Path) -> dict:
+    # Canonicalise the root once: macOS commonly resolves /var to /private/var,
+    # so comparing resolved artefact paths against an unresolved root with
+    # Path.relative_to() otherwise raises even when the paths are identical.
+    output_root = Path(output_root).expanduser().resolve()
     assembly = _read_report_row(output['assembly_tsv'], sequence_id)
     read_rows = [row for row in _read_tsv(output['read_qc_tsv']) if row.get('SequenceID') == sequence_id]
     placement_rows = [row for row in _read_tsv(output['assembly_placements_tsv']) if row.get('SequenceID') == sequence_id]
@@ -1398,17 +1990,37 @@ def _serialise_inspection(output: dict, sequence_id: str, job_dir: Path, output_
             continue
         path = Path(raw_path).resolve()
         if path.is_file() and _is_within(path, output_root):
-            relative = path.relative_to(output_root).as_posix()
+            relative = path.resolve().relative_to(output_root).as_posix()
             files.append({'label': label, 'path': relative, 'url': '/artifact?path=' + urllib.parse.quote(relative)})
     for path, label in (
-        (taxonomy_summary_path, 'Per-read taxonomy assignments'),
-        (taxonomy_hits_path, 'Per-read taxonomy reference hits'),
+        (taxonomy_summary_path, 'Primary-database per-read taxonomy assignments'),
+        (taxonomy_hits_path, 'Primary-database per-read reference hits'),
         (taxonomy_policy_path, 'Taxonomy screen policy'),
         (taxonomy_dir / 'taxonomy_source_manifest.tsv', 'Taxonomy source manifest'),
     ):
         if path.is_file() and _is_within(path, output_root):
-            relative = path.relative_to(output_root).as_posix()
+            relative = path.resolve().relative_to(output_root).as_posix()
             files.append({'label': label, 'path': relative, 'url': '/artifact?path=' + urllib.parse.quote(relative)})
+    # Multi-database reads are classified by the same core engine. Expose each
+    # database's assignment, reference-hit and read-concordance reports rather
+    # than showing only the primary database in the inspection UI.
+    database_root = taxonomy_dir / 'databases'
+    if database_root.is_dir():
+        for database_dir in sorted(path for path in database_root.iterdir() if path.is_dir()):
+            database_name = database_dir.name
+            for filename, label in (
+                ('taxonomy.tsv', 'per-read assignments'),
+                ('read_taxonomy_hits.tsv', 'per-read reference hits'),
+                ('read_taxonomy_concordance.tsv', 'read concordance'),
+                ('read_taxonomy_conflicts.tsv', 'taxonomy conflicts'),
+            ):
+                path = database_dir / filename
+                if path.is_file() and _is_within(path, output_root):
+                    relative = path.resolve().relative_to(output_root).as_posix()
+                    files.append({
+                        'label': f'{database_name}: {label}', 'path': relative,
+                        'url': '/artifact?path=' + urllib.parse.quote(relative),
+                    })
     return {
         'sequence_id': sequence_id,
         'status': assembly.get('Status', ''),
@@ -1434,7 +2046,7 @@ def _serialise_inspection(output: dict, sequence_id: str, job_dir: Path, output_
         ),
         'taxonomy_data_available': bool(taxonomy_reads),
         'taxonomy_source': output.get('taxonomy_source') or (
-            'Fresh VSEARCH re-screen' if output.get('taxonomy_screen_tsv') else ''
+            'Fresh core BranchManager classifier screening' if output.get('taxonomy_screen_tsv') else ''
         ),
         'taxonomy_staleness_note': output.get('taxonomy_staleness_note', ''),
         'taxonomy_comparison_reason': output.get('taxonomy_comparison_reason', ''),
@@ -1523,18 +2135,37 @@ class SangerStudio:
         self.out = Path(out or (self.root / 'sanger_studio_runs')).expanduser().resolve()
         self.out.mkdir(parents=True, exist_ok=True)
         taxonomy_defaults = _discover_taxonomy_screen_settings(self.root)
-        self.screen_ref = taxonomy_defaults.get('screen_ref', '')
-        self.screen_taxa = taxonomy_defaults.get('screen_taxa', '')
-        self.taxonomy_config_path = taxonomy_defaults.get('config_path', '')
+        self.taxonomy_config_path = str(taxonomy_defaults.get('config_path') or '')
+        self.taxonomy_databases_path = self.out / 'taxonomy_databases.json'
+        self.taxonomy_databases = list(taxonomy_defaults.get('taxonomy_databases') or [])
+        # A saved Studio selection takes precedence over discovered project defaults.
+        try:
+            saved_databases = json.loads(self.taxonomy_databases_path.read_text(encoding='utf-8'))
+            if isinstance(saved_databases, list):
+                self.taxonomy_databases = _normalise_taxonomy_database_entries(saved_databases)
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+        self.screen_ref = str(taxonomy_defaults.get('screen_ref') or '')
+        self.screen_taxa = str(taxonomy_defaults.get('screen_taxa') or '')
+        self._sync_legacy_taxonomy_reference()
         self.jobs = self.out / 'inspections'
         self.jobs.mkdir(parents=True, exist_ok=True)
         self.review_path = self.out / 'marker_review_decisions.tsv'
+        self.manual_sequence_selection_path = self.out / 'manual_sequence_selections.tsv'
+        self.manual_sequence_selection_history_path = self.out / 'manual_sequence_selection_history.tsv'
+        self.manual_sequence_fasta_path = self.out / 'manual_sequence_selections.fasta'
+        self.manual_sequence_evidence_path = self.out / 'manual_sequence_taxonomy_evidence.json'
+        self.latest_batch_state_path = self.out / 'latest_batch.json'
         self.lock = threading.RLock()
         self.dialog_start = self.root
         self.map_path: Path | None = None
         self.map_rows: list[dict[str, str]] = []
         self.last_inspection: dict[str, dict] = {}
         self.last_batch: dict[str, dict] = {}
+        self.latest_batch_info = self._load_latest_batch_info()
+        self.manual_sequence_selections, self.manual_sequence_sequences, self.manual_sequence_evidence = (
+            self._load_manual_sequence_selections()
+        )
         self.decisions = _load_review_decisions(self.review_path)
         self.marker_review_source: Path | None = None
         self.marker_review_fields: list[str] = []
@@ -1545,6 +2176,158 @@ class SangerStudio:
         self.input_source = 'none'
         self.input_directory = ''
         self.input_files: list[str] = []
+        self.primer_mapping_manifest: dict[str, object] = {}
+
+    def _load_latest_batch_info(self) -> dict[str, object]:
+        """Load the last completed Process All batch, validating its location."""
+        try:
+            payload = json.loads(self.latest_batch_state_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return {}
+        relative = str(payload.get('job_dir') or '').strip()
+        if not relative:
+            return {}
+        job_dir = (self.out / relative).resolve()
+        if not _is_within(job_dir, self.jobs) or not (job_dir / 'final_taxonomic_assignments.tsv').is_file():
+            return {}
+        payload['resolved_job_dir'] = str(job_dir)
+        return payload
+
+    def _latest_batch_sample_review_statuses(self) -> list[dict[str, str | bool]]:
+        """Return QC outcomes for the isolate list, including older completed batches."""
+        saved = self.latest_batch_info.get('sample_review_statuses')
+        if isinstance(saved, list):
+            return [dict(row) for row in saved if isinstance(row, dict) and row.get('sequence_id')]
+        raw_job_dir = str(self.latest_batch_info.get('resolved_job_dir') or '').strip()
+        if not raw_job_dir:
+            return []
+        assembly_report = Path(raw_job_dir) / 'assembly_report.tsv'
+        if not assembly_report.is_file():
+            return []
+        return _batch_sample_review_statuses(_read_tsv(assembly_report))
+
+    def _load_manual_sequence_selections(self):
+        """Load the durable selection register, exact FASTA sequences and taxonomy evidence."""
+        rows = _read_tsv(self.manual_sequence_selection_path) if self.manual_sequence_selection_path.is_file() else []
+        sequences = {}
+        if self.manual_sequence_fasta_path.is_file():
+            for header, sequence in _read_fasta_records(self.manual_sequence_fasta_path):
+                sequences[header] = sequence
+        try:
+            evidence = json.loads(self.manual_sequence_evidence_path.read_text(encoding='utf-8'))
+            if not isinstance(evidence, dict):
+                evidence = {}
+        except (OSError, ValueError, json.JSONDecodeError):
+            evidence = {}
+        selections = {}
+        for row in rows:
+            sid = str(row.get('sequence_id') or '').strip()
+            if not sid:
+                continue
+            row = dict(row)
+            row['_sequence'] = sequences.get(sid, '')
+            row['_taxonomy_evidence'] = evidence.get(sid, {})
+            selections[sid] = row
+        return selections, sequences, evidence
+
+    def _refresh_output_state_paths(self) -> None:
+        """Rebind persistent Studio state files after the output directory changes."""
+        self.jobs = self.out / 'inspections'
+        self.jobs.mkdir(parents=True, exist_ok=True)
+        self.review_path = self.out / 'marker_review_decisions.tsv'
+        self.manual_sequence_selection_path = self.out / 'manual_sequence_selections.tsv'
+        self.manual_sequence_selection_history_path = self.out / 'manual_sequence_selection_history.tsv'
+        self.manual_sequence_fasta_path = self.out / 'manual_sequence_selections.fasta'
+        self.manual_sequence_evidence_path = self.out / 'manual_sequence_taxonomy_evidence.json'
+        self.latest_batch_state_path = self.out / 'latest_batch.json'
+        self.decisions = _load_review_decisions(self.review_path)
+        self.latest_batch_info = self._load_latest_batch_info()
+        (self.manual_sequence_selections, self.manual_sequence_sequences,
+         self.manual_sequence_evidence) = self._load_manual_sequence_selections()
+
+    def _sample_input_signature(self, sequence_id: str) -> str:
+        """Fingerprint the mapped source files and primer/direction assignments for an isolate."""
+        records = []
+        for row in self.map_rows:
+            if str(row.get('sequence_id') or '') != sequence_id:
+                continue
+            path = Path(str(row.get('file') or '')).expanduser()
+            try:
+                resolved = str(path.resolve())
+                stat = path.stat()
+                size, modified = stat.st_size, stat.st_mtime_ns
+                digest = hashlib.sha256()
+                with path.open('rb') as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                content_sha256 = digest.hexdigest()
+            except OSError:
+                resolved, size, modified = str(path), -1, -1
+                content_sha256 = ''
+            records.append({
+                'file': resolved,
+                'size': size,
+                'modified_ns': modified,
+                'content_sha256': content_sha256,
+                'primer': str(row.get('primer') or ''),
+                'direction': str(row.get('direction') or ''),
+            })
+        if not records:
+            return ''
+        serialised = json.dumps(sorted(records, key=lambda item: item['file']), sort_keys=True, separators=(',', ':'))
+        return hashlib.sha256(serialised.encode('utf-8')).hexdigest()
+
+    def _latest_batch_job_dir(self) -> Path:
+        """Return the most recent completed batch directory, never an arbitrary user path."""
+        info = self.latest_batch_info or self._load_latest_batch_info()
+        raw = str(info.get('resolved_job_dir') or '').strip()
+        if not raw:
+            raise ValueError('Process All has not produced a completed batch in this output directory.')
+        job_dir = Path(raw).resolve()
+        if not _is_within(job_dir, self.jobs):
+            raise ValueError('The saved latest-batch location is outside the Sanger Studio inspections directory.')
+        for required in ('final_taxonomic_assignments.tsv', 'assembly_report.tsv'):
+            if not (job_dir / required).is_file():
+                raise ValueError(f'The latest Process All batch is missing {required}; rerun Process All before rebuilding outputs.')
+        return job_dir
+
+    def _persist_manual_sequence_selections(self) -> None:
+        """Persist the current per-isolate acceptance state and exact sequence records."""
+        fields = [
+            'sequence_id', 'batch_name', 'candidate_id', 'sequence_type', 'candidate_type',
+            'selected_read_ids', 'selected_primers', 'source_files', 'candidate_qc_class',
+            'original_assembly_status', 'sequence_length', 'sequence_sha256',
+            'input_signature', 'reviewer', 'accepted_at', 'notes', 'taxonomy',
+            'assigned_rank', 'taxonomy_status', 'taxonomy_support', 'best_hit',
+            'best_identity', 'best_query_coverage', 'best_target_coverage',
+            'qualified_hit_count', 'near_best_hit_count', 'taxonomy_error',
+            'assignment_confidence', 'assignment_basis', 'best_guess_reason',
+            'consensus_taxonomy', 'consensus_assigned_rank', 'consensus_status',
+            'taxonomy_support_pct', 'taxonomy_lead_pct_points',
+            'best_guess_supporting_reference_count', 'best_guess_reference_count',
+        ]
+        rows = []
+        fasta_records = []
+        for sid in sorted(self.manual_sequence_selections):
+            record = self.manual_sequence_selections[sid]
+            rows.append({field: record.get(field, '') for field in fields})
+            sequence = str(record.get('_sequence') or self.manual_sequence_sequences.get(sid) or '')
+            if sequence:
+                fasta_records.append((sid, sequence))
+        _atomic_write_tsv(self.manual_sequence_selection_path, fields, rows)
+        _atomic_write_fasta(self.manual_sequence_fasta_path, fasta_records)
+        evidence_payload = {
+            sid: record.get('_taxonomy_evidence', {})
+            for sid, record in self.manual_sequence_selections.items()
+        }
+        evidence_temp = self.manual_sequence_evidence_path.with_name(
+            f'.{self.manual_sequence_evidence_path.name}.{uuid.uuid4().hex}.tmp'
+        )
+        try:
+            evidence_temp.write_text(json.dumps(evidence_payload, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+            os.replace(evidence_temp, self.manual_sequence_evidence_path)
+        finally:
+            evidence_temp.unlink(missing_ok=True)
 
     def choose_and_load_map(self) -> dict:
         selected = _native_dialog('map', initialdir=self.map_path.parent if self.map_path else self.dialog_start)
@@ -1564,7 +2347,100 @@ class SangerStudio:
             return {'cancelled': True}
         return self.set_output_directory(selected)
 
+    def _sync_legacy_taxonomy_reference(self) -> None:
+        """Keep legacy one-reference attributes aligned with the selected primary database."""
+        selected = [item for item in self.taxonomy_databases if item.get('enabled')]
+        primary = next((item for item in selected if item.get('primary')), selected[0] if selected else {})
+        self.screen_ref = str(primary.get('reference_fasta') or '')
+        self.screen_taxa = str(primary.get('taxonomy_table') or '')
+
+    def _reload_saved_taxonomy_databases(self) -> bool:
+        """Refresh the saved database selection before a new classification run.
+
+        Sanger Studio can remain open while ``taxonomy_databases.json`` is edited
+        outside the application. Reloading this small configuration file avoids
+        using a stale in-memory selection. Invalid saved configuration is raised
+        explicitly instead of silently falling back to project defaults.
+        """
+        config_path = Path(getattr(self, 'taxonomy_databases_path', '') or '')
+        if not config_path.is_file():
+            return False
+        try:
+            saved_databases = json.loads(config_path.read_text(encoding='utf-8'))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f'Could not read saved Sanger Studio taxonomy configuration: {config_path}: {exc}'
+            ) from exc
+        if not isinstance(saved_databases, list):
+            raise ValueError(
+                f'Saved Sanger Studio taxonomy configuration must contain a list: {config_path}'
+            )
+        self.taxonomy_databases = _normalise_taxonomy_database_entries(saved_databases)
+        self._sync_legacy_taxonomy_reference()
+        return True
+
+    def selected_taxonomy_databases(self) -> list[dict[str, object]]:
+        """Return the current enabled databases, refreshing saved selection first."""
+        self._reload_saved_taxonomy_databases()
+        configured = list(getattr(self, 'taxonomy_databases', []) or [])
+        # Preserve compatibility with callers and older saved Studio state that
+        # still set the former single-reference attributes directly.
+        if not configured and str(getattr(self, 'screen_ref', '') or '').strip():
+            reference = Path(str(self.screen_ref)).expanduser().resolve()
+            if reference.is_file():
+                taxa_raw = str(getattr(self, 'screen_taxa', '') or '').strip()
+                taxa = Path(taxa_raw).expanduser().resolve() if taxa_raw else None
+                configured = [{
+                    'name': Path(str(reference)).stem or 'GTDB_r232',
+                    'reference_fasta': str(reference),
+                    'taxonomy_table': str(taxa) if taxa and taxa.is_file() else '',
+                    'enabled': True,
+                    'primary': True,
+                    'source': 'legacy_primary_reference',
+                }]
+        selected = [dict(item) for item in configured if item.get('enabled')]
+        return _normalise_taxonomy_database_entries(selected)
+
+    def set_taxonomy_databases(self, entries: object) -> dict:
+        """Save all configured databases and their enabled/disabled selection state."""
+        normalised = _normalise_taxonomy_database_entries(entries)
+        self.taxonomy_databases = normalised
+        self._sync_legacy_taxonomy_reference()
+        self.taxonomy_databases_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.taxonomy_databases_path.with_name(
+            f'.{self.taxonomy_databases_path.name}.{uuid.uuid4().hex}.tmp'
+        )
+        try:
+            temporary.write_text(json.dumps(normalised, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+            os.replace(temporary, self.taxonomy_databases_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return {
+            'taxonomy_databases': [dict(item) for item in self.taxonomy_databases],
+            'screen_ref': self.screen_ref,
+            'screen_taxa': self.screen_taxa,
+            'enabled': bool(self.selected_taxonomy_databases()),
+            'selected_database_count': len(self.selected_taxonomy_databases()),
+        }
+
+    def add_taxonomy_database(self, data: dict) -> dict:
+        """Add or update a configured database using the current editor fields."""
+        name = str(data.get('name') or '').strip()
+        reference = str(data.get('reference_fasta') or data.get('ref') or '').strip()
+        taxa = str(data.get('taxonomy_table') or data.get('taxa') or '').strip()
+        if not name:
+            raise ValueError('Enter a database name before adding it.')
+        safe_name = _taxonomy_database_safe_name(name).casefold()
+        entries = [item for item in self.taxonomy_databases
+                   if _taxonomy_database_safe_name(item.get('name')).casefold() != safe_name]
+        entries.append({
+            'name': name, 'reference_fasta': reference, 'taxonomy_table': taxa,
+            'enabled': bool(data.get('enabled', True)), 'primary': bool(data.get('primary', not any(item.get('primary') and item.get('enabled') for item in entries))), 'source': 'user',
+        })
+        return self.set_taxonomy_databases(entries)
+
     def set_taxonomy_screen(self, screen_ref: str | Path | None, screen_taxa: str | Path | None = None) -> dict:
+        """Backward-compatible setter for the first/primary taxonomy database."""
         reference_text = str(screen_ref or '').strip()
         taxa_text = str(screen_taxa or '').strip()
         reference = Path(reference_text).expanduser().resolve() if reference_text else None
@@ -1575,12 +2451,26 @@ class SangerStudio:
             raise ValueError(f'Taxonomy mapping file does not exist: {taxa_text}')
         if not reference and taxa:
             raise ValueError('Select a taxonomy reference FASTA before supplying a taxonomy mapping file.')
-        self.screen_ref = str(reference) if reference else ''
-        self.screen_taxa = str(taxa) if taxa else ''
+        if reference:
+            name = str(self.taxonomy_databases[0].get('name') if self.taxonomy_databases else '') or 'GTDB_r232'
+            existing = [item for item in self.taxonomy_databases if _taxonomy_database_safe_name(item.get('name')).casefold() != _taxonomy_database_safe_name(name).casefold()]
+            existing.insert(0, {
+                'name': name, 'reference_fasta': str(reference),
+                'taxonomy_table': str(taxa) if taxa else '', 'enabled': True, 'primary': True,
+                'source': 'legacy_primary_editor',
+            })
+            self.taxonomy_databases = _normalise_taxonomy_database_entries(existing)
+            self._sync_legacy_taxonomy_reference()
+            self.taxonomy_databases_path.parent.mkdir(parents=True, exist_ok=True)
+            self.taxonomy_databases_path.write_text(
+                json.dumps(self.taxonomy_databases, indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
+            )
         return {
             'screen_ref': self.screen_ref,
             'screen_taxa': self.screen_taxa,
-            'enabled': bool(self.screen_ref),
+            'enabled': bool(self.selected_taxonomy_databases()),
+            'taxonomy_databases': [dict(item) for item in self.taxonomy_databases],
+            'selected_database_count': len(self.selected_taxonomy_databases()),
         }
 
     def choose_taxonomy_reference(self) -> dict:
@@ -1617,7 +2507,7 @@ class SangerStudio:
     def save_browser_uploads(self, purpose: str, files: list[tuple[str, bytes]]) -> list[str]:
         """Store browser-selected files safely, preserving relative folder paths."""
         import re
-        if purpose not in {'reads', 'folder', 'map', 'review', 'taxonomy_ref', 'taxonomy_taxa'}:
+        if purpose not in {'reads', 'folder', 'map', 'primer_workbook', 'review', 'taxonomy_ref', 'taxonomy_taxa'}:
             raise ValueError('Unsupported browser upload purpose.')
         root = (self.out / 'browser_uploads' / purpose).resolve()
         if purpose == 'folder' and root.exists():
@@ -1660,6 +2550,11 @@ class SangerStudio:
             if not path:
                 raise ValueError('Select a TSV, CSV or TXT sample map.')
             return self.load_map(path)
+        if purpose == 'primer_workbook':
+            path = next((p for p in saved if Path(p).suffix.lower() in {'.xlsx', '.xlsm'}), None)
+            if not path:
+                raise ValueError('Select a primer-mapping Excel workbook (.xlsx or .xlsm).')
+            return self.load_primer_workbook(path)
         if purpose == 'review':
             path = next((p for p in saved if Path(p).suffix.lower() in _MAP_EXTENSIONS), None)
             if not path:
@@ -1669,12 +2564,12 @@ class SangerStudio:
             path = next((p for p in saved if Path(p).suffix.lower() in {'.fasta', '.fa', '.fna', '.fas', '.gz'}), None)
             if not path:
                 raise ValueError('Select a FASTA reference file.')
-            return self.set_taxonomy_screen(path, self.screen_taxa)
+            return {'selected_reference_fasta': path}
         if purpose == 'taxonomy_taxa':
             path = next((p for p in saved if Path(p).suffix.lower() in _MAP_EXTENSIONS | {'.gz'}), None)
             if not path:
                 raise ValueError('Select a taxonomy mapping table.')
-            return self.set_taxonomy_screen(self.screen_ref, path)
+            return {'selected_taxonomy_table': path}
         raise ValueError('Unsupported upload purpose.')
 
     def load_uploaded_ab1_zip(self, archive_bytes: bytes, filename: str = 'sanger_reads.zip') -> dict:
@@ -1749,6 +2644,7 @@ class SangerStudio:
         No Assistant cohort mode or cached taxonomy is required.
         """
         selected = _normalise_input_directory(path)
+        self.primer_mapping_manifest = {}
         taxonomy_paths = _discover_taxonomy_tables(selected)
         normalised_maps = _discover_normalised_maps(selected)
 
@@ -1769,7 +2665,7 @@ class SangerStudio:
 
         # An Assistant-style read map can also be used without the cohort
         # taxonomy stage. This is a legitimate standalone route and remains
-        # NOT_SCREENED until VSEARCH is deliberately requested.
+        # NOT_SCREENED until core-classifier screening is deliberately requested.
         if normalised_maps:
             rows, source_paths = _combine_normalised_read_maps(normalised_maps)
             with self.lock:
@@ -1791,7 +2687,7 @@ class SangerStudio:
                 'status_message': (
                     f'Loaded {len(samples)} isolates and {len(rows)} reads from '
                     f'{len(source_paths)} normalised read map(s). No pre-screened taxonomy was found '
-                    '(NOT_SCREENED); optional VSEARCH can be configured below.'
+                    '(NOT_SCREENED); select taxonomy databases to enable optional core-classifier screening.'
                 ),
             }
 
@@ -1835,7 +2731,7 @@ class SangerStudio:
                     f'No Assistant cohort or sample map was found. Created a quick map from '
                     f'{len(chromatograms)} AB1/ABI file(s) across {len(result.get("samples", []))} isolates. '
                     'Review inferred isolate IDs, primers and directions. Taxonomy is NOT_SCREENED; '
-                    'optional VSEARCH can be configured below.'
+                    'select taxonomy databases to enable optional core-classifier screening.'
                 ),
             })
             return result
@@ -1898,6 +2794,7 @@ class SangerStudio:
             'input_directory': str(Path(path).expanduser().resolve()),
             'path': str(self.map_path) if self.map_path else '',
             'samples': _samples_from_rows(self.map_rows),
+            'primer_mapping': self.primer_mapping_manifest,
             'read_count': len(self.map_rows),
             'taxonomy_loaded': True,
             'taxonomy_status': 'PRE_SCREENED_ONBOARDING',
@@ -1932,7 +2829,7 @@ class SangerStudio:
                 'hit_count': 0, 'isolate_count': 0, 'status': 'NOT_SCREENED',
                 'message': (
                     'No pre-screened taxonomy is loaded. This is expected for standalone Sanger runs; '
-                    'taxonomy can remain NOT_SCREENED or be generated with optional VSEARCH.'
+                    'taxonomy can remain NOT_SCREENED or be generated with the core BranchManager classifier.'
                 ),
             }
         return {
@@ -1956,7 +2853,7 @@ class SangerStudio:
             'partner_names': list(loaded.get('partner_names') or []),
             'message': (
                 f'Loaded {len(loaded.get("map_paths") or [])} paired onboarding/Paper Trail dataset(s). '
-                'Read maps and pre-screened taxonomy are available together; routine inspections will not run VSEARCH.'
+                'Read maps and pre-screened taxonomy are available together; routine inspections will use these cached results unless fresh core-classifier screening is explicitly requested.'
             ),
         }
 
@@ -1972,17 +2869,176 @@ class SangerStudio:
             raise ValueError(f'Output directory does not exist or is not a directory: {resolved}')
         with self.lock:
             self.out = resolved
-            self.jobs = self.out / 'inspections'
-            self.jobs.mkdir(parents=True, exist_ok=True)
-            self.review_path = self.out / 'marker_review_decisions.tsv'
-            self.decisions = _load_review_decisions(self.review_path)
-        return {'out': str(self.out), 'marker_review_output': str(self.out / self.marker_review_output_name)}
+            self._refresh_output_state_paths()
+        latest_batch_name = str(self.latest_batch_info.get('batch_name') or '')
+        latest_selections = [
+            {key: value for key, value in row.items() if not str(key).startswith('_')}
+            for _, row in sorted(self.manual_sequence_selections.items())
+            if str(row.get('batch_name') or '') == latest_batch_name
+        ]
+        return {
+            'out': str(self.out),
+            'marker_review_output': str(self.out / self.marker_review_output_name),
+            'latest_batch_available': bool(self.latest_batch_info),
+            'latest_batch_name': latest_batch_name,
+            'manual_sequence_selection_count': len(latest_selections),
+            'manual_sequence_selections': latest_selections,
+        }
+
+    def load_primer_workbook(self, path: str | Path) -> dict:
+        """Resolve a partner primer-mapping workbook against the loaded AB1 directory.
+
+        Workbook filenames are matched exactly first. A conservative O/0
+        normalisation is used only when it identifies exactly one AB1 file;
+        that decision is retained in the mapping manifest.
+        """
+        from openpyxl import load_workbook
+
+        workbook_path = Path(path).expanduser().resolve()
+        if not workbook_path.is_file() or workbook_path.suffix.lower() not in {'.xlsx', '.xlsm'}:
+            raise ValueError(f'Primer mapping workbook does not exist or is not Excel: {workbook_path}')
+        read_root = Path(self.input_directory).expanduser().resolve() if self.input_directory else None
+        if not read_root or not read_root.is_dir():
+            raise ValueError('Load the directory containing the AB1/ABI files before loading the primer workbook.')
+
+        read_files = sorted(
+            (p.resolve() for p in read_root.rglob('*') if p.is_file() and p.suffix.lower() in _READ_EXTENSIONS),
+            key=lambda p: str(p).lower(),
+        )
+        if not read_files:
+            raise ValueError(f'No AB1/ABI files were found under {read_root}')
+
+        exact = {}
+        normalised = {}
+        for read_path in read_files:
+            exact.setdefault(read_path.stem.casefold(), []).append(read_path)
+            key = read_path.stem.casefold().replace('o', '0')
+            normalised.setdefault(key, []).append(read_path)
+
+        book = load_workbook(workbook_path, read_only=True, data_only=True)
+        try:
+            sheet = book['Primer file mapping'] if 'Primer file mapping' in book.sheetnames else book.active
+            values = list(sheet.iter_rows(values_only=True))
+        finally:
+            book.close()
+        if not values:
+            raise ValueError('The primer mapping workbook is empty.')
+
+        header_idx = None
+        for idx, row in enumerate(values[:10]):
+            headers = [str(v or '').strip() for v in row]
+            if headers and 'partner culture collection isolate id' in ' '.join(headers).casefold():
+                header_idx = idx
+                break
+        if header_idx is None:
+            raise ValueError("Could not find the 'Partner culture collection isolate ID' header in the workbook.")
+
+        headers = [str(v or '').replace('\n', ' ').strip() for v in values[header_idx]]
+        id_col = next((i for i, h in enumerate(headers)
+                       if 'partner culture collection isolate id' in h.casefold()), None)
+        if id_col is None:
+            raise ValueError('Primer workbook has no isolate ID column.')
+
+        rows = []
+        unmatched = []
+        ambiguous = []
+        used_files = set()
+        match_counts = {'EXACT': 0, 'O_ZERO_NORMALISED': 0}
+        for excel_row, cells in enumerate(values[header_idx + 1:], start=header_idx + 2):
+            isolate_id = str(cells[id_col] or '').strip() if id_col < len(cells) else ''
+            if (not isolate_id or isolate_id.casefold() in {'nan', 'none'}
+                    or 'ensure that the id' in isolate_id.casefold()):
+                continue
+            for col_idx, header in enumerate(headers):
+                if col_idx == id_col or col_idx >= len(cells):
+                    continue
+                raw_stem = str(cells[col_idx] or '').strip()
+                if not raw_stem or raw_stem.casefold() in {'nan', 'none'}:
+                    continue
+                match = re.search(r'\(([^()]*)\)\s*$', header)
+                primer = match.group(1).strip() if match else ''
+                key = Path(raw_stem).stem.casefold()
+                candidates = exact.get(key, [])
+                method = 'EXACT'
+                if not candidates:
+                    candidates = normalised.get(key.replace('o', '0'), [])
+                    method = 'O_ZERO_NORMALISED'
+                if len(candidates) != 1:
+                    detail = {'excel_row': excel_row, 'sequence_id': isolate_id,
+                              'primer': primer, 'workbook_filename': raw_stem,
+                              'candidate_count': len(candidates)}
+                    (ambiguous if candidates else unmatched).append(detail)
+                    continue
+                read_path = candidates[0]
+                if read_path in used_files:
+                    raise ValueError(
+                        f'Workbook maps chromatogram {read_path.name} more than once. '
+                        'Resolve the duplicate mapping in the Excel workbook before processing.'
+                    )
+                used_files.add(read_path)
+                direction_match = re.search(r'([FR])$', primer, re.IGNORECASE)
+                direction = ('forward' if direction_match.group(1).upper() == 'F'
+                             else 'reverse' if direction_match else '')
+                rows.append({
+                    'sequence_id': isolate_id,
+                    'file': str(read_path),
+                    'primer': primer,
+                    'direction': direction,
+                    'processing_mode': 'assemble',
+                    'dataset': 'SangerStudio',
+                    'partner_id': '',
+                    'filename_match_method': method,
+                    'workbook_filename': raw_stem,
+                })
+                match_counts[method] = match_counts.get(method, 0) + 1
+
+        if not rows:
+            raise ValueError('No workbook entries could be matched to chromatograms in the loaded directory.')
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row['sequence_id'], []).append(row)
+        for group in grouped.values():
+            for row in group:
+                row['processing_mode'] = 'assemble' if len(group) > 1 else 'best_read'
+
+        self.map_path = workbook_path
+        self.map_rows = rows
+        self.onboarding_taxonomy = None
+        self.pre_screen_taxonomy_by_isolate = {}
+        self.input_source = 'primer_workbook_and_ab1_directory'
+        self.input_files = [str(workbook_path), *[str(p) for p in read_files]]
+        self.primer_mapping_manifest = {
+            'workbook': str(workbook_path),
+            'read_directory': str(read_root),
+            'mapped_isolate_count': len(grouped),
+            'mapped_read_count': len(rows),
+            'unmapped_ab1_files': [str(p) for p in read_files if p not in used_files],
+            'unmatched_workbook_entries': unmatched,
+            'ambiguous_workbook_entries': ambiguous,
+            'filename_match_counts': match_counts,
+        }
+        return {
+            'path': str(workbook_path),
+            'samples': _samples_from_rows(rows),
+            'read_count': len(rows),
+            'input_kind': 'primer_workbook_and_ab1_directory',
+            'taxonomy_loaded': False,
+            'taxonomy_status': 'NOT_SCREENED',
+            'primer_mapping': self.primer_mapping_manifest,
+            'status_message': (
+                f"Loaded {len(grouped)} isolate(s) and mapped {len(rows)} AB1 read(s) "
+                f"from the primer workbook ({match_counts.get('EXACT', 0)} exact; "
+                f"{match_counts.get('O_ZERO_NORMALISED', 0)} O/0-normalised). "
+                f"{len(self.primer_mapping_manifest['unmapped_ab1_files'])} AB1 file(s) were not listed in the workbook."
+            ),
+        }
 
     def load_map(self, path: str | Path) -> dict:
         resolved = Path(path).expanduser().resolve()
         rows = _read_map(resolved)
         self.map_path = resolved
         self.map_rows = rows
+        self.primer_mapping_manifest = {}
         self.onboarding_taxonomy = None
         self.pre_screen_taxonomy_by_isolate = {}
         self.input_source = 'standalone_sample_map'
@@ -2405,13 +3461,28 @@ class SangerStudio:
             'out': str(self.out),
             'map_path': str(self.map_path) if self.map_path else '',
             'samples': _samples_from_rows(self.map_rows),
+            'primer_mapping': self.primer_mapping_manifest,
             'screen_ref': self.screen_ref,
             'screen_taxa': self.screen_taxa,
             'taxonomy_config_path': self.taxonomy_config_path,
-            'taxonomy_screen_enabled': bool(self.screen_ref),
+            'taxonomy_databases': [dict(item) for item in self.taxonomy_databases],
+            'taxonomy_screen_enabled': bool(self.selected_taxonomy_databases()),
+            'selected_taxonomy_database_count': len(self.selected_taxonomy_databases()),
             'onboarding_taxonomy': self.onboarding_taxonomy_state(),
             'review_decisions': list(self.decisions.values()),
             'marker_review': self.marker_review_state() if self.marker_review_rows else None,
+            'latest_batch_available': bool(self.latest_batch_info),
+            'latest_batch_name': str(self.latest_batch_info.get('batch_name') or ''),
+            'latest_batch_sample_review_statuses': self._latest_batch_sample_review_statuses(),
+            'manual_sequence_selection_count': sum(
+                1 for row in self.manual_sequence_selections.values()
+                if str(row.get('batch_name') or '') == str(self.latest_batch_info.get('batch_name') or '')
+            ),
+            'manual_sequence_selections': [
+                {key: value for key, value in row.items() if not str(key).startswith('_')}
+                for _, row in sorted(self.manual_sequence_selections.items())
+                if str(row.get('batch_name') or '') == str(self.latest_batch_info.get('batch_name') or '')
+            ],
             'policy': {
                 'min_quality': policy.min_quality,
                 'min_read_length': policy.min_read_length,
@@ -2472,6 +3543,7 @@ class SangerStudio:
                 row['processing_mode'] = mode
         self.map_path = None
         self.map_rows = rows
+        self.primer_mapping_manifest = {}
         self.onboarding_taxonomy = None
         self.pre_screen_taxonomy_by_isolate = {}
         self.input_source = 'selected_raw_chromatograms'
@@ -2595,12 +3667,12 @@ class SangerStudio:
         if settings['min_overlap'] < 1:
             raise ValueError('Minimum overlap must be at least 1 bp')
 
-        rerun_taxonomy = bool(data.get('rerun_taxonomy'))
-        if rerun_taxonomy and not self.screen_ref:
-            raise ValueError(
-                'VSEARCH re-screening was requested, but no taxonomy reference FASTA is configured. '
-                'Load onboarding results for the existing assignments, or configure a reference in the optional re-screening section.'
-            )
+        # Individual inspection is deliberately QC/assembly-only. Read-level
+        # taxonomy screening is available only as an explicit Process All
+        # option; never let a stale browser checkbox or legacy request trigger
+        # a classifier run for every reviewed isolate.
+        rerun_taxonomy = False
+        selected_taxonomy_databases: list[dict[str, object]] = []
 
         with self.lock:
             stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -2618,12 +3690,13 @@ class SangerStudio:
                 manifest.add_input(self.map_path, role='source_sample_map')
             if self.review_path.is_file():
                 manifest.add_input(self.review_path, role='manual_review_decisions')
-            if rerun_taxonomy and self.screen_ref:
-                manifest.add_input(self.screen_ref, role='taxonomy_screen_reference')
-            if rerun_taxonomy and self.screen_taxa:
-                manifest.add_input(self.screen_taxa, role='taxonomy_screen_mapping')
+            if rerun_taxonomy:
+                for database in selected_taxonomy_databases:
+                    manifest.add_input(database['reference_fasta'], role=f'taxonomy_reference:{_taxonomy_database_safe_name(database["name"])}')
+                    if database.get('taxonomy_table'):
+                        manifest.add_input(database['taxonomy_table'], role=f'taxonomy_mapping:{_taxonomy_database_safe_name(database["name"])}')
             manifest.data['taxonomy_screen'] = {
-                'mode': 'fresh_vsearch' if rerun_taxonomy else (
+                'mode': 'fresh_core_classifier' if rerun_taxonomy else (
                     'assistant_onboarding_cache' if self.onboarding_taxonomy else 'disabled'
                 ),
                 'enabled': rerun_taxonomy,
@@ -2643,7 +3716,7 @@ class SangerStudio:
             if rerun_taxonomy:
                 manifest.add_stage(
                     'taxonomy_screen', 'RUNNING',
-                    detail=f'Fresh VSEARCH screening of current trimmed reads against {Path(self.screen_ref).name}',
+                    detail=f'Core classifier screening of current trimmed reads against {len(selected_taxonomy_databases)} selected database(s); primary={Path(self.screen_ref).name}',
                 )
             try:
                 output = paper_trail.run_paper_trail(
@@ -2661,18 +3734,23 @@ class SangerStudio:
                     min_overlap_identity=settings['min_overlap_identity'],
                     screen_ref=self.screen_ref or None if rerun_taxonomy else None,
                     screen_taxa=self.screen_taxa or None if rerun_taxonomy else None,
+                    taxonomy_databases=selected_taxonomy_databases if rerun_taxonomy else None,
                     threads=4,
                     selected_read_ids=manual_read_selection,
                     assemble=True,
                 )
-                taxonomy_summary_path = job_dir / 'read_taxonomy_screen' / 'taxonomy.tsv'
-                taxonomy_hits_path = job_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits.tsv'
+                taxonomy_summary_path = job_dir / 'read_taxonomy_screen' / 'taxonomy_all_databases.tsv'
+                if not taxonomy_summary_path.is_file():
+                    taxonomy_summary_path = job_dir / 'read_taxonomy_screen' / 'taxonomy.tsv'
+                taxonomy_hits_path = job_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits_all_databases.tsv'
+                if not taxonomy_hits_path.is_file():
+                    taxonomy_hits_path = job_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits.tsv'
                 taxonomy_assignment_count = max(0, len(_read_tsv(taxonomy_summary_path))) if taxonomy_summary_path.is_file() else 0
                 taxonomy_hit_count = max(0, len(_read_tsv(taxonomy_hits_path))) if taxonomy_hits_path.is_file() else 0
                 if rerun_taxonomy:
                     manifest.add_stage(
                         'taxonomy_screen', 'COMPLETE',
-                        detail=(f'Fresh VSEARCH completed against {Path(self.screen_ref).name}: '
+                        detail=(f'Core classifier completed across {len(selected_taxonomy_databases)} selected database(s); primary: {Path(self.screen_ref).name}. '
                                 f'{taxonomy_assignment_count} read assignment(s), {taxonomy_hit_count} candidate hit(s)'),
                     )
                 for key in (
@@ -2693,12 +3771,12 @@ class SangerStudio:
 
         result = _serialise_inspection(output, sequence_id, job_dir, self.out)
         if rerun_taxonomy:
-            result['taxonomy_source'] = 'Fresh VSEARCH re-screen using the current trimmed reads'
+            result['taxonomy_source'] = 'Fresh core BranchManager classification using the current trimmed reads'
             result['taxonomy_data_available'] = bool(result.get('taxonomy_reads'))
-            result['taxonomy_freshness'] = 'FRESH_VSEARCH_RERUN'
+            result['taxonomy_freshness'] = 'FRESH_CORE_CLASSIFIER'
             result['taxonomy_staleness_note'] = ''
             result['taxonomy_screen_message'] = (
-                f'Fresh VSEARCH completed against {Path(self.screen_ref).name}: '
+                f'Core BranchManager classifier completed across {len(selected_taxonomy_databases)} selected database(s); primary: {Path(self.screen_ref).name}. '
                 f'{taxonomy_assignment_count} per-read assignment(s), {taxonomy_hit_count} candidate hit(s).'
             )
         elif self.onboarding_taxonomy:
@@ -2711,18 +3789,16 @@ class SangerStudio:
         return result
 
     def assign_candidate_taxonomy(self, data: dict) -> dict:
-        """Run the standard conservative VSEARCH taxonomy screen on a retained candidate.
-
-        Candidate taxonomy is deliberately calculated from the exact selected
-        assembly/fallback sequence, not inferred from the component-read calls.
-        """
+        """Classify the exact selected candidate with the shared core multi-DB engine."""
         sequence_id = str(data.get('sequence_id') or '').strip()
         candidate_id = str(data.get('candidate_id') or '').strip()
         inspection = self.last_inspection.get(sequence_id)
         if not inspection:
             raise ValueError(f'No current inspection is available for {sequence_id!r}. Inspect the isolate first.')
-        if not self.screen_ref or not Path(self.screen_ref).is_file():
-            raise ValueError('Choose a valid taxonomy reference FASTA before assigning candidate taxonomy.')
+        databases = self.selected_taxonomy_databases()
+        if not databases:
+            raise ValueError('Select at least one taxonomy database before assigning candidate taxonomy.')
+        _validate_taxonomy_database_configuration(databases)
         candidate = next((row for row in inspection.get('assembly_candidates', [])
                           if str(row.get('CandidateID') or '') == candidate_id), None)
         if not candidate:
@@ -2739,45 +3815,1083 @@ class SangerStudio:
         run_dir.mkdir(parents=True, exist_ok=False)
         query_fasta = run_dir / 'selected_candidate.fasta'
         query_id = f'candidate_{run_id}'
-        query_fasta.write_text(f'>{query_id}\n' + '\n'.join(sequence[i:i+70] for i in range(0, len(sequence), 70)) + '\n', encoding='utf-8')
-        read = paper_trail.SangerRead(
-            read_id=query_id, sequence_id=sequence_id, primer='selected_candidate',
-            direction='forward', source_file='', raw_sequence=sequence,
-            raw_qualities=[], trimmed_sequence=sequence,
-        )
-        summaries, report_path = paper_trail._screen_primer_read_taxonomy(
-            [read], query_fasta, run_dir, ref_fasta=self.screen_ref,
-            taxa_tsv=self.screen_taxa or None, threads=4,
-        )
-        summary = summaries.get(query_id, {})
-        hit_rows = _read_tsv(run_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits.tsv')
-        hits = [row for row in hit_rows if str(row.get('ReadID') or '') == query_id]
+        _atomic_write_fasta(query_fasta, [(query_id, sequence)])
+        core_result = _core_classify_fasta(query_fasta, run_dir / 'core_classification', databases, threads=4)
+        primary_name = str(core_result['primary_database'])
+        primary_raw = core_result['per_database'].get(primary_name, {}).get(query_id)
+        primary_db = next(item for item in databases if str(item['name']) == primary_name)
+        summary = _core_result_as_summary(primary_raw, primary_db)
+        primary_assignment_row = next((row for row in core_result['assignment_rows'] if row.get('database') == primary_name), {})
+        summary['qualified_hit_count'] = primary_assignment_row.get('qualified_hit_count', summary['qualified_hit_count'])
+        summary['near_best_hit_count'] = primary_assignment_row.get('near_best_hit_count', summary['near_best_hit_count'])
+
+        hits: list[dict[str, object]] = []
+        database_assignments = []
+        for db_name in core_result['database_names']:
+            db_results = core_result['per_database'].get(db_name, {})
+            db_raw = db_results.get(query_id)
+            db_config = next(item for item in databases if str(item['name']) == db_name)
+            db_summary = _core_result_as_summary(db_raw, db_config)
+            db_assignment_row = next((row for row in core_result['assignment_rows'] if row.get('database') == db_name), {})
+            db_summary['qualified_hit_count'] = db_assignment_row.get('qualified_hit_count', db_summary['qualified_hit_count'])
+            db_summary['near_best_hit_count'] = db_assignment_row.get('near_best_hit_count', db_summary['near_best_hit_count'])
+            db_summary['database'] = db_name
+            database_assignments.append(db_summary)
+            potential_path = core_result['potential_paths'].get(db_name)
+            if potential_path and Path(potential_path).is_file():
+                for hit in _read_tsv(potential_path):
+                    if str(hit.get('sequence_id') or '') != query_id:
+                        continue
+                    hits.append({
+                        'ReadID': query_id,
+                        'TargetID': str(hit.get('target_id') or ''),
+                        'Identity': str(hit.get('identity_pct') or ''),
+                        'QueryCoverage': str(hit.get('query_coverage_pct') or ''),
+                        'TargetCoverage': str(hit.get('target_coverage_pct') or ''),
+                        'AlignmentLength': str(hit.get('alignment_length') or ''),
+                        'Taxonomy': str(hit.get('taxonomy') or ''),
+                        'Qualified': 'yes' if not str(hit.get('evidence_tier') or '').upper().startswith('DIAGNOSTIC_') else 'no',
+                        'NearBest': str(hit.get('near_best') or ''),
+                        'EvidenceTier': str(hit.get('evidence_tier') or ''),
+                        'Database': db_name,
+                    })
+
+        database_report_urls = {}
+        database_potential_urls = {}
+        artifact_root = Path(getattr(self, 'out', self.jobs)).expanduser().resolve()
+        for db_name, path_value in core_result['report_paths'].items():
+            path = Path(path_value).expanduser().resolve()
+            if _is_within(path, artifact_root) and path.is_file():
+                relative = path.relative_to(artifact_root).as_posix()
+                database_report_urls[db_name] = '/artifact?path=' + urllib.parse.quote(relative)
+        for db_name, path_value in core_result['potential_paths'].items():
+            path = Path(path_value).expanduser().resolve()
+            if _is_within(path, artifact_root) and path.is_file():
+                relative = path.relative_to(artifact_root).as_posix()
+                database_potential_urls[db_name] = '/artifact?path=' + urllib.parse.quote(relative)
+
         result = {
-            'sequence_id': sequence_id, 'candidate_id': candidate_id,
+            'sequence_id': sequence_id,
+            'candidate_id': candidate_id,
             'candidate_type': ('INDIVIDUAL_READ' if len([x for x in str(candidate.get('ReadIDs') or '').split(';') if x]) <= 1 else 'ASSEMBLY'),
             'sequence_length': len(sequence),
             'sequence_sha256': hashlib.sha256(sequence.encode('ascii')).hexdigest(),
-            'taxonomy': summary.get('taxonomy', 'NA'),
-            'assigned_rank': summary.get('assigned_rank', 'NA'),
-            'status': summary.get('status', 'UNRESOLVED'),
-            'support': summary.get('support', 'NO_QUALIFYING_REFERENCE_HITS'),
-            'best_hit': summary.get('best_hit', ''),
-            'best_identity': summary.get('best_identity'),
-            'best_query_coverage': summary.get('best_query_coverage'),
-            'best_target_coverage': summary.get('best_target_coverage'),
-            'qualified_hit_count': summary.get('qualified_hit_count', 0),
-            'near_best_hit_count': summary.get('near_best_hit_count', 0),
-            'hits': hits, 'run_directory': str(run_dir),
-            'report_path': str(report_path or ''),
-            'reference': str(Path(self.screen_ref).resolve()),
+            **summary,
+            'taxonomy_database': primary_name,
+            'database_assignments': database_assignments,
+            'hits': hits,
+            'run_directory': str(run_dir),
+            'report_path': str(core_result['report_paths'].get(primary_name) or ''),
+            'database_report_paths': core_result['report_paths'],
+            'database_potential_paths': core_result['potential_paths'],
+            'classification_manifest': core_result.get('classification_manifest', ''),
+            'database_provenance': core_result.get('database_provenance', []),
+            'database_report_urls': database_report_urls,
+            'database_potential_urls': database_potential_urls,
+            'reference': str(primary_db['reference_fasta']),
         }
         (run_dir / 'candidate_taxonomy_result.json').write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
         )
         return result
 
+    def accept_selected_sequence(self, data: dict) -> dict:
+        """Persist one explicitly reviewed candidate for the current Process All cohort.
+
+        This is an inclusion decision only. It never changes Paper Trail's QC or
+        assembly status, and it never substitutes a manually selected fragment
+        for a genuine assembled consensus.
+        """
+        sequence_id = str(data.get('sequence_id') or '').strip()
+        candidate_id = str(data.get('candidate_id') or '').strip()
+        reviewer = str(data.get('reviewer') or '').strip()
+        notes = str(data.get('notes') or '').strip()
+        if not sequence_id or not candidate_id:
+            raise ValueError('Choose an isolate and a sequence candidate before accepting it.')
+        if not reviewer:
+            raise ValueError('Reviewer name or initials are required for manual sequence acceptance.')
+        if not notes:
+            raise ValueError('Add a short rationale explaining why this sequence is suitable for inclusion.')
+
+        with self.lock:
+            batch_dir = self._latest_batch_job_dir()
+            batch_name = str(self.latest_batch_info.get('batch_name') or batch_dir.name)
+            batch_signatures = self.latest_batch_info.get('sample_input_signatures') or {}
+            expected_signature = str(batch_signatures.get(sequence_id) or '') if isinstance(batch_signatures, dict) else ''
+            current_signature = self._sample_input_signature(sequence_id)
+            if not expected_signature or not current_signature or expected_signature != current_signature:
+                raise ValueError(
+                    f'{sequence_id}: the currently loaded read map does not match the latest Process All batch. '
+                    'Reload the same AB1 inputs and primer mapping, or run Process All again before accepting a candidate.'
+                )
+
+            final_rows = _read_tsv(batch_dir / 'final_taxonomic_assignments.tsv')
+            base_row = next((row for row in final_rows if str(row.get('sequence_id') or '') == sequence_id), None)
+            if base_row is None:
+                raise ValueError(f'{sequence_id}: this isolate is not present in the latest Process All batch.')
+            assembled = {
+                str(header).strip().split('|', 1)[0]: sequence
+                for header, sequence in _read_fasta_records(batch_dir / 'all_assembled_isolates.fasta')
+            }
+            if sequence_id in assembled:
+                raise ValueError(
+                    f'{sequence_id}: a final consensus already exists. Manual partial acceptance is only for isolates '
+                    'without an assembled consensus; the assembled FASTA must remain unchanged.'
+                )
+
+            inspection = self.last_inspection.get(sequence_id)
+            if not inspection:
+                raise ValueError(f'Inspect {sequence_id!r} and select a candidate before accepting it.')
+            candidate = next((
+                row for row in inspection.get('assembly_candidates', [])
+                if str(row.get('CandidateID') or '').strip() == candidate_id
+            ), None)
+            if not candidate:
+                raise ValueError(
+                    f'{candidate_id!r} is not a sequence-bearing candidate from the latest inspection of {sequence_id}. '
+                    'Re-inspect the isolate and select one of the candidates shown by Studio.'
+                )
+            sequence = ''.join(str(candidate.get('Sequence') or '').split()).upper()
+            allowed_bases = set('ACGTNRYKMSWBDHV')
+            if not sequence or set(sequence) - allowed_bases:
+                raise ValueError('The selected candidate has no sequence or contains invalid nucleotide characters.')
+
+            read_ids = [value.strip() for value in str(candidate.get('ReadIDs') or '').split(';') if value.strip()]
+            if not read_ids:
+                raise ValueError('The selected candidate has no recorded component read IDs; it cannot be accepted safely.')
+            read_lookup = {
+                str(row.get('ReadID') or '').strip(): row
+                for row in inspection.get('reads', []) if str(row.get('ReadID') or '').strip()
+            }
+            missing_reads = [read_id for read_id in read_ids if read_id not in read_lookup]
+            if missing_reads:
+                raise ValueError(
+                    'The selected candidate refers to read(s) missing from the inspection evidence: '
+                    + ', '.join(missing_reads[:5])
+                )
+            source_rows = [read_lookup[read_id] for read_id in read_ids]
+            source_files = sorted({str(row.get('SourceFile') or row.get('SourcePath') or '').strip()
+                                   for row in source_rows if str(row.get('SourceFile') or row.get('SourcePath') or '').strip()})
+            primers = sorted({str(row.get('Primer') or '').strip() for row in source_rows if str(row.get('Primer') or '').strip()})
+            candidate_type = 'INDIVIDUAL_READ' if len(read_ids) == 1 else 'ASSEMBLY_CANDIDATE'
+            sequence_type = 'MANUAL_PARTIAL_READ' if len(read_ids) == 1 else 'MANUAL_ASSEMBLY_CANDIDATE'
+            original_assembly_status = str(
+                base_row.get('assembly_status') or inspection.get('assembly_status') or inspection.get('status') or 'UNKNOWN'
+            )
+            sequence_sha256 = hashlib.sha256(sequence.encode('ascii')).hexdigest()
+
+            # Acceptance is an inclusion decision only. Persist the exact
+            # sequence and review provenance now; taxonomy is deferred to one
+            # multi-query classification during final cohort rebuilding.
+            taxonomy_evidence: dict[str, object] = {}
+            taxonomy_error = ''
+            batch_manifest = {}
+            try:
+                batch_manifest = json.loads(
+                    (batch_dir / 'run_manifest.json').read_text(encoding='utf-8')
+                )
+            except (OSError, ValueError, json.JSONDecodeError):
+                batch_manifest = {}
+            taxonomy_snapshot = (
+                batch_manifest.get('final_consensus_taxonomy') or {}
+            ).get('databases') or (
+                batch_manifest.get('taxonomy_database_selection') or {}
+            ).get('selected_databases') or []
+            taxonomy_enabled = any(
+                isinstance(item, dict) and bool(item.get('enabled', True))
+                for item in taxonomy_snapshot
+            )
+            taxonomy_status = (
+                'PENDING_BATCH_CLASSIFICATION' if taxonomy_enabled else 'NOT_SCREENED'
+            )
+            taxonomy_support = (
+                'Candidate accepted; taxonomy will be assigned in the final cohort batch.'
+                if taxonomy_enabled else
+                'No taxonomy databases were selected in the source Process All batch.'
+            )
+
+            accepted_at = datetime.now().astimezone().isoformat(timespec='seconds')
+            record = {
+                'sequence_id': sequence_id,
+                'batch_name': batch_name,
+                'candidate_id': candidate_id,
+                'sequence_type': sequence_type,
+                'candidate_type': candidate_type,
+                'selected_read_ids': ';'.join(read_ids),
+                'selected_primers': ';'.join(primers),
+                'source_files': ';'.join(source_files),
+                'candidate_qc_class': str(candidate.get('QCClass') or ''),
+                'original_assembly_status': original_assembly_status,
+                'sequence_length': str(len(sequence)),
+                'sequence_sha256': sequence_sha256,
+                'input_signature': current_signature,
+                'reviewer': reviewer,
+                'accepted_at': accepted_at,
+                'notes': notes,
+                'taxonomy': 'NA',
+                'assigned_rank': 'NA',
+                'taxonomy_status': taxonomy_status,
+                'taxonomy_support': taxonomy_support,
+                'best_hit': str(taxonomy_evidence.get('best_hit') or ''),
+                'best_identity': str(taxonomy_evidence.get('best_identity') if taxonomy_evidence.get('best_identity') is not None else ''),
+                'best_query_coverage': str(taxonomy_evidence.get('best_query_coverage') if taxonomy_evidence.get('best_query_coverage') is not None else ''),
+                'best_target_coverage': str(taxonomy_evidence.get('best_target_coverage') if taxonomy_evidence.get('best_target_coverage') is not None else ''),
+                'qualified_hit_count': str(taxonomy_evidence.get('qualified_hit_count') or 0),
+                'near_best_hit_count': str(taxonomy_evidence.get('near_best_hit_count') or 0),
+                'assignment_confidence': str(taxonomy_evidence.get('assignment_confidence') or 'NONE'),
+                'assignment_basis': str(taxonomy_evidence.get('assignment_basis') or ''),
+                'best_guess_reason': str(taxonomy_evidence.get('best_guess_reason') or ''),
+                'consensus_taxonomy': str(taxonomy_evidence.get('consensus_taxonomy') or ''),
+                'consensus_assigned_rank': str(taxonomy_evidence.get('consensus_assigned_rank') or 'NA'),
+                'consensus_status': str(taxonomy_evidence.get('consensus_status') or 'UNRESOLVED'),
+                'taxonomy_support_pct': str(taxonomy_evidence.get('taxonomy_support_pct') or 0.0),
+                'taxonomy_lead_pct_points': str(taxonomy_evidence.get('taxonomy_lead_pct_points') or 0.0),
+                'best_guess_supporting_reference_count': str(taxonomy_evidence.get('best_guess_supporting_reference_count') or 0),
+                'best_guess_reference_count': str(taxonomy_evidence.get('best_guess_reference_count') or 0),
+                'taxonomy_error': taxonomy_error,
+                '_sequence': sequence,
+                '_taxonomy_evidence': taxonomy_evidence,
+            }
+
+            previous = self.manual_sequence_selections.get(sequence_id)
+            self.manual_sequence_selections[sequence_id] = record
+            self.manual_sequence_sequences[sequence_id] = sequence
+            self.manual_sequence_evidence[sequence_id] = taxonomy_evidence
+            try:
+                self._persist_manual_sequence_selections()
+                history = _read_tsv(self.manual_sequence_selection_history_path) if self.manual_sequence_selection_history_path.is_file() else []
+                history.append({
+                    'sequence_id': sequence_id, 'batch_name': batch_name,
+                    'candidate_id': candidate_id, 'decision': 'ACCEPTED',
+                    'sequence_sha256': sequence_sha256, 'reviewer': reviewer,
+                    'accepted_at': accepted_at, 'notes': notes,
+                    'replaced_candidate_id': str((previous or {}).get('candidate_id') or ''),
+                })
+                history_fields = [
+                    'sequence_id', 'batch_name', 'candidate_id', 'decision',
+                    'sequence_sha256', 'reviewer', 'accepted_at', 'notes',
+                    'replaced_candidate_id',
+                ]
+                _atomic_write_tsv(self.manual_sequence_selection_history_path, history_fields, history)
+            except Exception:
+                if previous is None:
+                    self.manual_sequence_selections.pop(sequence_id, None)
+                    self.manual_sequence_sequences.pop(sequence_id, None)
+                    self.manual_sequence_evidence.pop(sequence_id, None)
+                else:
+                    self.manual_sequence_selections[sequence_id] = previous
+                    self.manual_sequence_sequences[sequence_id] = str(previous.get('_sequence') or '')
+                    self.manual_sequence_evidence[sequence_id] = previous.get('_taxonomy_evidence') or {}
+                self._persist_manual_sequence_selections()
+                raise
+
+            return {
+                'accepted': True,
+                'sequence_id': sequence_id,
+                'batch_name': batch_name,
+                'candidate_id': candidate_id,
+                'sequence_type': sequence_type,
+                'sequence_length': len(sequence),
+                'candidate_qc_class': record['candidate_qc_class'],
+                'original_assembly_status': original_assembly_status,
+                'selected_read_ids': record['selected_read_ids'],
+                'selected_primers': record['selected_primers'],
+                'reviewer': reviewer,
+                'accepted_at': accepted_at,
+                'notes': notes,
+                'manual_sequence_selection_count': sum(
+                    1 for item in self.manual_sequence_selections.values()
+                    if str(item.get('batch_name') or '') == batch_name
+                ),
+                'taxonomy': record['taxonomy'],
+                'assigned_rank': record['assigned_rank'],
+                'taxonomy_status': record['taxonomy_status'],
+                'taxonomy_error': taxonomy_error,
+                'taxonomy_deferred': taxonomy_status == 'PENDING_BATCH_CLASSIFICATION',
+                'saved_to': str(self.manual_sequence_selection_path),
+            }
+
+
+    @staticmethod
+    def _manual_taxonomy_database_fingerprint(databases: list[dict[str, object]]) -> str:
+        """Fingerprint the exact reference and taxonomy files used for manual candidates."""
+        entries = []
+        for database in databases:
+            item = {
+                'name': str(database.get('name') or ''),
+                'taxonomy_source': _taxonomy_database_taxonomy_source(database),
+                'taxonomy_mapping_required': _taxonomy_database_requires_mapping_table(database),
+            }
+            for field in ('reference_fasta', 'taxonomy_table'):
+                raw = str(database.get(field) or '').strip()
+                if not raw:
+                    item[field] = {'path': '', 'sha256': ''}
+                    continue
+                path = Path(raw).expanduser().resolve()
+                if not path.is_file():
+                    raise FileNotFoundError(
+                        f'{database.get("name")}: taxonomy input does not exist: {path}'
+                    )
+                digest = hashlib.sha256()
+                with path.open('rb') as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                item[field] = {'path': str(path), 'sha256': digest.hexdigest()}
+            entries.append(item)
+        payload = json.dumps(entries, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+    def _classify_manual_candidates_batch(
+        self,
+        rebuild_dir: Path,
+        included_manual: list[tuple[str, dict[str, object], str]],
+        taxonomy_databases: list[dict[str, object]],
+    ) -> dict[str, object]:
+        """Classify all pending accepted manual sequences in one shared multi-query run.
+
+        Successful evidence is cached per accepted sequence and exact database
+        fingerprint. A later rebuild reuses unchanged results and submits only
+        new or invalidated candidates to the core classifier.
+        """
+        stage: dict[str, object] = {
+            'status': 'NOT_REQUIRED',
+            'candidate_count': len(included_manual),
+            'classified_count': 0,
+            'cached_count': 0,
+            'failed_count': 0,
+            'query_fasta': '',
+            'classification_directory': '',
+            'manifest': '',
+            'error': '',
+        }
+        if not included_manual:
+            return stage
+
+        taxonomy_dir = rebuild_dir / 'manual_candidate_taxonomy'
+        taxonomy_dir.mkdir(parents=True, exist_ok=True)
+        stage_manifest_path = taxonomy_dir / 'manual_candidate_taxonomy_manifest.json'
+        manifest_payload: dict[str, object] = {
+            'created_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'candidate_count': len(included_manual),
+            'database_names': [],
+            'database_fingerprint': '',
+            'cache_hits': [],
+            'queries': [],
+            'status': 'PENDING',
+        }
+
+        if not taxonomy_databases:
+            for _sid, record, _sequence in included_manual:
+                record.update({
+                    'taxonomy': 'NA',
+                    'assigned_rank': 'NA',
+                    'taxonomy_status': 'NOT_SCREENED',
+                    'taxonomy_support': 'No taxonomy databases were recorded in the source Process All batch.',
+                    'taxonomy_error': '',
+                    '_taxonomy_evidence': {},
+                })
+                self.manual_sequence_evidence[_sid] = {}
+            self._persist_manual_sequence_selections()
+            stage.update({'status': 'NOT_SCREENED', 'failed_count': 0})
+            manifest_payload['status'] = 'NOT_SCREENED'
+            manifest_payload['error'] = 'No taxonomy databases were recorded in the source Process All batch.'
+            stage_manifest_path.write_text(
+                json.dumps(manifest_payload, indent=2, ensure_ascii=False) + '\n',
+                encoding='utf-8',
+            )
+            stage['manifest'] = str(stage_manifest_path)
+            return stage
+
+        pending: list[tuple[str, dict[str, object], str, str, str]] = []
+        try:
+            databases = _normalise_taxonomy_database_entries(taxonomy_databases)
+            databases = [item for item in databases if item.get('enabled')]
+            if not databases:
+                raise ValueError('The source Process All batch recorded no enabled taxonomy databases.')
+            _validate_taxonomy_database_configuration(databases)
+            database_names = [str(item['name']) for item in databases]
+            database_fingerprint = self._manual_taxonomy_database_fingerprint(databases)
+            manifest_payload['database_names'] = database_names
+            manifest_payload['database_fingerprint'] = database_fingerprint
+
+            for index, (sequence_id, record, sequence) in enumerate(included_manual, start=1):
+                sequence_sha256 = hashlib.sha256(sequence.encode('ascii')).hexdigest()
+                cache_payload = {
+                    'sequence_sha256': sequence_sha256,
+                    'database_fingerprint': database_fingerprint,
+                    'database_names': database_names,
+                }
+                cache_key = hashlib.sha256(json.dumps(
+                    cache_payload, sort_keys=True, separators=(',', ':'),
+                ).encode('utf-8')).hexdigest()
+                existing_evidence = record.get('_taxonomy_evidence') or self.manual_sequence_evidence.get(sequence_id) or {}
+                existing_names = [
+                    str(item.get('database') or '')
+                    for item in existing_evidence.get('database_assignments', [])
+                    if isinstance(item, dict)
+                ]
+                if (
+                    existing_evidence.get('_manual_batch_cache_key') == cache_key
+                    and existing_evidence.get('_manual_batch_cache_status') == 'COMPLETE'
+                    and existing_names == database_names
+                ):
+                    record.update({
+                        'taxonomy': str(existing_evidence.get('taxonomy') or 'NA'),
+                        'assigned_rank': str(existing_evidence.get('assigned_rank') or 'NA'),
+                        'taxonomy_status': str(existing_evidence.get('status') or 'UNRESOLVED'),
+                        'taxonomy_support': str(existing_evidence.get('support') or ''),
+                        'taxonomy_error': '',
+                        '_taxonomy_evidence': existing_evidence,
+                    })
+                    self.manual_sequence_evidence[sequence_id] = existing_evidence
+                    stage['cached_count'] = int(stage['cached_count']) + 1
+                    manifest_payload['cache_hits'].append({
+                        'sequence_id': sequence_id,
+                        'candidate_id': str(record.get('candidate_id') or ''),
+                        'sequence_sha256': sequence_sha256,
+                        'cache_key': cache_key,
+                    })
+                    continue
+
+                query_id = f'manual_candidate_{index:05d}_{sequence_sha256[:10]}'
+                pending.append((sequence_id, record, sequence, query_id, cache_key))
+                manifest_payload['queries'].append({
+                    'query_id': query_id,
+                    'sequence_id': sequence_id,
+                    'candidate_id': str(record.get('candidate_id') or ''),
+                    'sequence_sha256': sequence_sha256,
+                    'cache_key': cache_key,
+                })
+
+            stage['candidate_count'] = len(included_manual)
+            if not pending:
+                stage['status'] = 'CACHED'
+                manifest_payload['status'] = 'CACHED'
+                self._persist_manual_sequence_selections()
+                stage_manifest_path.write_text(
+                    json.dumps(manifest_payload, indent=2, ensure_ascii=False) + '\n',
+                    encoding='utf-8',
+                )
+                stage['manifest'] = str(stage_manifest_path)
+                return stage
+
+            query_fasta = taxonomy_dir / 'manual_candidates.fasta'
+            _atomic_write_fasta(query_fasta, [(query_id, sequence) for _, _, sequence, query_id, _ in pending])
+            classification_dir = taxonomy_dir / 'core_classification'
+            stage['query_fasta'] = str(query_fasta)
+            stage['classification_directory'] = str(classification_dir)
+            stage['status'] = 'RUNNING'
+
+            core_result = _core_classify_fasta(
+                query_fasta, classification_dir, databases, threads=4,
+            )
+            primary_name = str(core_result.get('primary_database') or databases[0]['name'])
+            database_by_name = {str(item['name']): item for item in databases}
+            primary_database = database_by_name.get(primary_name, databases[0])
+            assignment_rows = [
+                dict(row) for row in core_result.get('assignment_rows', [])
+                if isinstance(row, dict)
+            ]
+            potential_paths = core_result.get('potential_paths') or {}
+            report_paths = core_result.get('report_paths') or {}
+
+            for sequence_id, record, sequence, query_id, cache_key in pending:
+                primary_raw = (core_result.get('per_database') or {}).get(primary_name, {}).get(query_id)
+                summary = _core_result_as_summary(primary_raw, primary_database)
+                primary_assignment_row = next((
+                    row for row in assignment_rows
+                    if str(row.get('database') or '') == primary_name
+                    and str(row.get('sequence_id') or '') == query_id
+                ), {})
+                summary['qualified_hit_count'] = primary_assignment_row.get(
+                    'qualified_hit_count', summary.get('qualified_hit_count', 0),
+                )
+                summary['near_best_hit_count'] = primary_assignment_row.get(
+                    'near_best_hit_count', summary.get('near_best_hit_count', 0),
+                )
+
+                hits: list[dict[str, object]] = []
+                database_assignments: list[dict[str, object]] = []
+                for database_name in core_result.get('database_names', [str(item['name']) for item in databases]):
+                    db_config = database_by_name.get(str(database_name))
+                    if db_config is None:
+                        continue
+                    db_raw = (core_result.get('per_database') or {}).get(str(database_name), {}).get(query_id)
+                    db_summary = _core_result_as_summary(db_raw, db_config)
+                    db_assignment_row = next((
+                        row for row in assignment_rows
+                        if str(row.get('database') or '') == str(database_name)
+                        and str(row.get('sequence_id') or '') == query_id
+                    ), {})
+                    db_summary['qualified_hit_count'] = db_assignment_row.get(
+                        'qualified_hit_count', db_summary.get('qualified_hit_count', 0),
+                    )
+                    db_summary['near_best_hit_count'] = db_assignment_row.get(
+                        'near_best_hit_count', db_summary.get('near_best_hit_count', 0),
+                    )
+                    database_assignments.append({'database': str(database_name), **db_summary})
+                    potential_path = potential_paths.get(str(database_name))
+                    if potential_path and Path(potential_path).is_file():
+                        for hit in _read_tsv(Path(potential_path)):
+                            if str(hit.get('sequence_id') or '') != query_id:
+                                continue
+                            evidence_tier = str(hit.get('evidence_tier') or '')
+                            hits.append({
+                                'ReadID': query_id,
+                                'TargetID': str(hit.get('target_id') or ''),
+                                'Identity': str(hit.get('identity_pct') or ''),
+                                'QueryCoverage': str(hit.get('query_coverage_pct') or ''),
+                                'TargetCoverage': str(hit.get('target_coverage_pct') or ''),
+                                'AlignmentLength': str(hit.get('alignment_length') or ''),
+                                'Taxonomy': str(hit.get('taxonomy') or ''),
+                                'Qualified': 'no' if evidence_tier.upper().startswith('DIAGNOSTIC_') else 'yes',
+                                'NearBest': str(hit.get('near_best') or ''),
+                                'EvidenceTier': evidence_tier,
+                                'Database': str(database_name),
+                            })
+
+                evidence = {
+                    **summary,
+                    'sequence_id': sequence_id,
+                    'candidate_id': str(record.get('candidate_id') or ''),
+                    'candidate_type': str(record.get('candidate_type') or ''),
+                    'sequence_length': len(sequence),
+                    'sequence_sha256': hashlib.sha256(sequence.encode('ascii')).hexdigest(),
+                    'taxonomy_database': primary_name,
+                    'database_assignments': database_assignments,
+                    'hits': hits,
+                    'run_directory': str(taxonomy_dir),
+                    'report_path': str(report_paths.get(primary_name) or ''),
+                    'database_report_paths': dict(report_paths),
+                    'database_potential_paths': dict(potential_paths),
+                    'classification_manifest': str(core_result.get('classification_manifest') or ''),
+                    'database_provenance': core_result.get('database_provenance', []),
+                    'reference': str(primary_database.get('reference_fasta') or ''),
+                    '_manual_batch_cache_key': cache_key,
+                    '_manual_batch_cache_status': 'COMPLETE',
+                    '_manual_batch_query_id': query_id,
+                }
+                record.update({
+                    'taxonomy': str(evidence.get('taxonomy') or 'NA'),
+                    'assigned_rank': str(evidence.get('assigned_rank') or 'NA'),
+                    'taxonomy_status': str(evidence.get('status') or 'UNRESOLVED'),
+                    'taxonomy_support': str(evidence.get('support') or ''),
+                    'best_hit': str(evidence.get('best_hit') or ''),
+                    'best_identity': '' if evidence.get('best_identity') is None else str(evidence.get('best_identity')),
+                    'best_query_coverage': '' if evidence.get('best_query_coverage') is None else str(evidence.get('best_query_coverage')),
+                    'best_target_coverage': '' if evidence.get('best_target_coverage') is None else str(evidence.get('best_target_coverage')),
+                    'qualified_hit_count': str(evidence.get('qualified_hit_count') or 0),
+                    'near_best_hit_count': str(evidence.get('near_best_hit_count') or 0),
+                    'assignment_confidence': str(evidence.get('assignment_confidence') or 'NONE'),
+                    'assignment_basis': str(evidence.get('assignment_basis') or ''),
+                    'best_guess_reason': str(evidence.get('best_guess_reason') or ''),
+                    'consensus_taxonomy': str(evidence.get('consensus_taxonomy') or ''),
+                    'consensus_assigned_rank': str(evidence.get('consensus_assigned_rank') or 'NA'),
+                    'consensus_status': str(evidence.get('consensus_status') or 'UNRESOLVED'),
+                    'taxonomy_support_pct': str(evidence.get('taxonomy_support_pct') or 0.0),
+                    'taxonomy_lead_pct_points': str(evidence.get('taxonomy_lead_pct_points') or 0.0),
+                    'best_guess_supporting_reference_count': str(evidence.get('best_guess_supporting_reference_count') or 0),
+                    'best_guess_reference_count': str(evidence.get('best_guess_reference_count') or 0),
+                    'taxonomy_error': '',
+                    '_taxonomy_evidence': evidence,
+                })
+                self.manual_sequence_evidence[sequence_id] = evidence
+                stage['classified_count'] = int(stage['classified_count']) + 1
+
+            stage['status'] = 'COMPLETE'
+            manifest_payload.update({
+                'status': 'COMPLETE',
+                'classification_manifest': str(core_result.get('classification_manifest') or ''),
+                'database_provenance': core_result.get('database_provenance', []),
+                'report_paths': dict(report_paths),
+                'potential_paths': dict(potential_paths),
+            })
+        except Exception as exc:
+            error = f'{type(exc).__name__}: {exc}'
+            stage.update({
+                'status': 'FAILED',
+                'error': error,
+                'failed_count': len(pending) if 'pending' in locals() else len(included_manual),
+            })
+            manifest_payload.update({'status': 'FAILED', 'error': error})
+            if 'pending' in locals() and pending:
+                affected = [(sid, record, sequence) for sid, record, sequence, _qid, _key in pending]
+            elif not int(stage.get('cached_count') or 0):
+                affected = included_manual
+            else:
+                affected = []
+            stage['failed_count'] = len(affected)
+            for sequence_id, record, _sequence in affected:
+                record.update({
+                    'taxonomy': 'NA',
+                    'assigned_rank': 'NA',
+                    'taxonomy_status': 'SCREEN_FAILED',
+                    'taxonomy_support': 'Manual candidate taxonomy batch failed: ' + error,
+                    'taxonomy_error': error,
+                    '_taxonomy_evidence': {},
+                })
+                self.manual_sequence_evidence[sequence_id] = {}
+        finally:
+            self._persist_manual_sequence_selections()
+            stage_manifest_path.write_text(
+                json.dumps(manifest_payload, indent=2, ensure_ascii=False) + '\n',
+                encoding='utf-8',
+            )
+            stage['manifest'] = str(stage_manifest_path)
+        return stage
+
+    def rebuild_final_cohort_outputs(self, data: dict | None = None) -> dict:
+        """Rebuild cohort exports, adding accepted candidate sequences without relabelling assemblies."""
+        import shutil
+
+        with self.lock:
+            batch_dir = self._latest_batch_job_dir()
+            batch_name = str(self.latest_batch_info.get('batch_name') or batch_dir.name)
+            signatures = self.latest_batch_info.get('sample_input_signatures') or {}
+            original_rows = _read_tsv(batch_dir / 'final_taxonomic_assignments.tsv')
+            if not original_rows:
+                raise ValueError('The latest Process All taxonomy report is empty; rerun Process All before rebuilding.')
+            row_by_id = {str(row.get('sequence_id') or ''): dict(row) for row in original_rows}
+            assembled_records = _read_fasta_records(batch_dir / 'all_assembled_isolates.fasta')
+            assembled_by_id = {header.split('|', 1)[0]: seq for header, seq in assembled_records}
+            batch_manifest = {}
+            try:
+                batch_manifest = json.loads((batch_dir / 'run_manifest.json').read_text(encoding='utf-8'))
+            except (OSError, ValueError, json.JSONDecodeError):
+                batch_manifest = {}
+            taxonomy_manifest = batch_manifest.get('final_consensus_taxonomy') or {}
+            taxonomy_databases = [dict(row) for row in taxonomy_manifest.get('databases', []) if isinstance(row, dict)]
+            if not taxonomy_databases:
+                selection_snapshot = batch_manifest.get('taxonomy_database_selection') or {}
+                selected_snapshot = selection_snapshot.get('selected_databases') or []
+                taxonomy_databases = [
+                    dict(row) for row in selected_snapshot if isinstance(row, dict)
+                ]
+            taxonomy_source_dir = batch_dir / 'assembled_taxonomy_screen'
+            if not taxonomy_databases:
+                # Older batches may not have recorded the database list in the
+                # manifest. Recover names from the explicit per-database reports.
+                for report_path in sorted(taxonomy_source_dir.glob('final_taxonomic_assignments_*.tsv')):
+                    report_rows = _read_tsv(report_path)
+                    name = str(report_rows[0].get('database') or '') if report_rows else ''
+                    if name:
+                        taxonomy_databases.append({'name': name})
+
+            included_manual = []
+            skipped_manual = []
+            for sid, record in sorted(self.manual_sequence_selections.items()):
+                if str(record.get('batch_name') or '') != batch_name:
+                    continue
+                if sid not in row_by_id:
+                    skipped_manual.append({'sequence_id': sid, 'reason': 'Isolate is absent from the latest batch report.'})
+                    continue
+                expected_signature = str(signatures.get(sid) or '') if isinstance(signatures, dict) else ''
+                if not expected_signature or str(record.get('input_signature') or '') != expected_signature:
+                    skipped_manual.append({'sequence_id': sid, 'reason': 'Input-read signature does not match the latest batch.'})
+                    continue
+                if sid in assembled_by_id:
+                    skipped_manual.append({'sequence_id': sid, 'reason': 'A final consensus exists; manual candidate not added as a duplicate.'})
+                    continue
+                sequence = str(record.get('_sequence') or self.manual_sequence_sequences.get(sid) or '').upper()
+                if not sequence or hashlib.sha256(sequence.encode('ascii')).hexdigest() != str(record.get('sequence_sha256') or ''):
+                    skipped_manual.append({'sequence_id': sid, 'reason': 'Persisted candidate sequence is missing or fails its SHA-256 check.'})
+                    continue
+                included_manual.append((sid, record, sequence))
+
+            stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '_' + uuid.uuid4().hex[:6]
+            rebuild_dir = batch_dir / 'final_cohort_rebuilds' / stamp
+            rebuild_dir.mkdir(parents=True, exist_ok=False)
+
+            # Manual-candidate taxonomy is deferred until all review decisions
+            # have been saved, then submitted as one multi-query FASTA.
+            manual_taxonomy_stage = self._classify_manual_candidates_batch(
+                rebuild_dir, included_manual, taxonomy_databases,
+            )
+
+            assembled_fasta = rebuild_dir / 'all_assembled_isolates.fasta'
+            source_assembled_fasta = batch_dir / 'all_assembled_isolates.fasta'
+            if source_assembled_fasta.is_file():
+                shutil.copy2(source_assembled_fasta, assembled_fasta)
+            else:
+                assembled_fasta.write_text('', encoding='utf-8')
+
+            combined_records = [
+                (f'{sid}|sequence_type=ASSEMBLED_CONSENSUS', sequence)
+                for sid, sequence in assembled_by_id.items()
+            ]
+            for sid, record, sequence in included_manual:
+                combined_records.append((
+                    f'{sid}|sequence_type={record.get("sequence_type")}|candidate={record.get("candidate_id")}',
+                    sequence,
+                ))
+            combined_fasta = rebuild_dir / 'all_accepted_marker_sequences.fasta'
+            _atomic_write_fasta(combined_fasta, combined_records)
+
+            final_fields = list(original_rows[0].keys())
+            additional_fields = [
+                'sequence_included', 'sequence_type', 'manual_acceptance_status',
+                'selected_candidate_id', 'selected_read_ids', 'selected_primers',
+                'selected_source_files', 'candidate_qc_class', 'manual_reviewer',
+                'manual_accepted_at', 'manual_acceptance_notes',
+                'original_assembly_status', 'manual_taxonomy_error',
+                'assignment_confidence', 'assignment_basis', 'best_guess_reason',
+                'consensus_taxonomy', 'consensus_assigned_rank', 'consensus_status',
+                'taxonomy_support_pct', 'taxonomy_lead_pct_points',
+                'best_guess_supporting_reference_count', 'best_guess_reference_count',
+                'database_assignments',
+            ]
+            for field in additional_fields:
+                if field not in final_fields:
+                    final_fields.append(field)
+
+            final_rows = []
+            manual_ids = {sid for sid, _, _ in included_manual}
+            manual_lookup = {sid: record for sid, record, _ in included_manual}
+            for sid, row in row_by_id.items():
+                if sid in assembled_by_id:
+                    row.update({
+                        'sequence_included': 'YES',
+                        'sequence_type': 'ASSEMBLED_CONSENSUS',
+                        'manual_acceptance_status': 'NOT_APPLICABLE',
+                    })
+                else:
+                    row.update({
+                        'sequence_included': 'NO',
+                        'sequence_type': 'NONE',
+                        'manual_acceptance_status': 'NOT_ACCEPTED',
+                    })
+                if sid in manual_ids:
+                    record = manual_lookup[sid]
+                    evidence = record.get('_taxonomy_evidence') or self.manual_sequence_evidence.get(sid) or {}
+                    row.update({
+                        'sequence_length': str(record.get('sequence_length') or ''),
+                        'taxonomy': str(evidence.get('taxonomy') or record.get('taxonomy') or 'NA'),
+                        'assigned_rank': str(evidence.get('assigned_rank') or record.get('assigned_rank') or 'NA'),
+                        'taxonomy_status': str(evidence.get('status') or record.get('taxonomy_status') or 'NOT_SCREENED'),
+                        'primary_assignment_method': 'CORE_BRANCHMANAGER_CLASSIFIER_MANUAL_SEQUENCE' if evidence else 'MANUAL_SEQUENCE_NOT_SCREENED',
+                        'taxonomy_support': str(evidence.get('support') or record.get('taxonomy_support') or ''),
+                        'assignment_confidence': str(evidence.get('assignment_confidence') or record.get('assignment_confidence') or 'NONE'),
+                        'assignment_basis': str(evidence.get('assignment_basis') or record.get('assignment_basis') or ''),
+                        'best_guess_reason': str(evidence.get('best_guess_reason') or record.get('best_guess_reason') or ''),
+                        'consensus_taxonomy': str(evidence.get('consensus_taxonomy') or record.get('consensus_taxonomy') or ''),
+                        'consensus_assigned_rank': str(evidence.get('consensus_assigned_rank') or record.get('consensus_assigned_rank') or 'NA'),
+                        'consensus_status': str(evidence.get('consensus_status') or record.get('consensus_status') or 'UNRESOLVED'),
+                        'taxonomy_support_pct': str(evidence.get('taxonomy_support_pct') or record.get('taxonomy_support_pct') or 0.0),
+                        'taxonomy_lead_pct_points': str(evidence.get('taxonomy_lead_pct_points') or record.get('taxonomy_lead_pct_points') or 0.0),
+                        'best_guess_supporting_reference_count': str(evidence.get('best_guess_supporting_reference_count') or record.get('best_guess_supporting_reference_count') or 0),
+                        'best_guess_reference_count': str(evidence.get('best_guess_reference_count') or record.get('best_guess_reference_count') or 0),
+                        'best_hit': str(evidence.get('best_hit') or record.get('best_hit') or ''),
+                        'best_identity': str(evidence.get('best_identity') if evidence.get('best_identity') is not None else record.get('best_identity') or ''),
+                        'best_query_coverage': str(evidence.get('best_query_coverage') if evidence.get('best_query_coverage') is not None else record.get('best_query_coverage') or ''),
+                        'best_target_coverage': str(evidence.get('best_target_coverage') if evidence.get('best_target_coverage') is not None else record.get('best_target_coverage') or ''),
+                        'qualified_hit_count': str(evidence.get('qualified_hit_count') or record.get('qualified_hit_count') or 0),
+                        'near_best_hit_count': str(evidence.get('near_best_hit_count') or record.get('near_best_hit_count') or 0),
+                        'sequence_sha256': str(record.get('sequence_sha256') or ''),
+                        'sequence_included': 'YES',
+                        'sequence_type': str(record.get('sequence_type') or 'MANUAL_PARTIAL_READ'),
+                        'manual_acceptance_status': 'ACCEPTED',
+                        'selected_candidate_id': str(record.get('candidate_id') or ''),
+                        'selected_read_ids': str(record.get('selected_read_ids') or ''),
+                        'selected_primers': str(record.get('selected_primers') or ''),
+                        'selected_source_files': str(record.get('source_files') or ''),
+                        'candidate_qc_class': str(record.get('candidate_qc_class') or ''),
+                        'manual_reviewer': str(record.get('reviewer') or ''),
+                        'manual_accepted_at': str(record.get('accepted_at') or ''),
+                        'manual_acceptance_notes': str(record.get('notes') or ''),
+                        'original_assembly_status': str(record.get('original_assembly_status') or row.get('assembly_status') or ''),
+                        'manual_taxonomy_error': str(record.get('taxonomy_error') or ''),
+                        'database_assignments': json.dumps(evidence.get('database_assignments') or [], ensure_ascii=False),
+                    })
+                elif sid not in assembled_by_id:
+                    row.update({
+                        'selected_candidate_id': '', 'selected_read_ids': '',
+                        'selected_primers': '', 'selected_source_files': '',
+                        'candidate_qc_class': '', 'manual_reviewer': '',
+                        'manual_accepted_at': '', 'manual_acceptance_notes': '',
+                        'original_assembly_status': str(row.get('assembly_status') or ''),
+                        'manual_taxonomy_error': '',
+                    })
+                final_rows.append(row)
+            final_taxonomy_tsv = rebuild_dir / 'final_taxonomic_assignments.tsv'
+            _atomic_write_tsv(final_taxonomy_tsv, final_fields, final_rows)
+
+            potential_source = batch_dir / 'potential_taxonomic_assignments.tsv'
+            potential_rows = _read_tsv(potential_source) if potential_source.is_file() else []
+            potential_fields = list(potential_rows[0].keys()) if potential_rows else [
+                'sequence_id', 'query_id', 'target_id', 'taxonomy', 'identity_pct',
+                'query_coverage_pct', 'target_coverage_pct', 'alignment_length',
+                'qualified', 'near_best', 'identity_delta_pct', 'primary_taxonomy',
+                'primary_assigned_rank', 'review_flag',
+            ]
+            for field in ('database', 'sequence_type', 'selected_candidate_id'):
+                if field not in potential_fields:
+                    potential_fields.append(field)
+            for sid, record, _ in included_manual:
+                evidence = record.get('_taxonomy_evidence') or self.manual_sequence_evidence.get(sid) or {}
+                for hit in evidence.get('hits') or []:
+                    potential_rows.append({
+                        'sequence_id': sid,
+                        'database': str(hit.get('Database') or hit.get('database') or ''),
+                        'query_id': str(hit.get('ReadID') or ''),
+                        'target_id': str(hit.get('TargetID') or ''),
+                        'taxonomy': str(hit.get('Taxonomy') or ''),
+                        'identity_pct': str(hit.get('Identity') or ''),
+                        'query_coverage_pct': str(hit.get('QueryCoverage') or ''),
+                        'target_coverage_pct': str(hit.get('TargetCoverage') or ''),
+                        'alignment_length': str(hit.get('AlignmentLength') or ''),
+                        'qualified': str(hit.get('Qualified') or ''),
+                        'near_best': str(hit.get('NearBest') or ''),
+                        'identity_delta_pct': str(hit.get('IdentityDelta') or ''),
+                        'primary_taxonomy': str(evidence.get('taxonomy') or record.get('taxonomy') or 'NA'),
+                        'primary_assigned_rank': str(evidence.get('assigned_rank') or record.get('assigned_rank') or 'NA'),
+                        'taxonomy_status': str(evidence.get('status') or record.get('taxonomy_status') or 'NOT_SCREENED'),
+                        'assignment_confidence': str(evidence.get('assignment_confidence') or record.get('assignment_confidence') or 'NONE'),
+                        'assignment_basis': str(evidence.get('assignment_basis') or record.get('assignment_basis') or ''),
+                        'best_guess_reason': str(evidence.get('best_guess_reason') or record.get('best_guess_reason') or ''),
+                        'review_flag': 'MANUALLY_ACCEPTED_CANDIDATE',
+                        'sequence_type': str(record.get('sequence_type') or ''),
+                        'selected_candidate_id': str(record.get('candidate_id') or ''),
+                    })
+            potential_taxonomy_tsv = rebuild_dir / 'potential_taxonomic_assignments.tsv'
+            _atomic_write_tsv(potential_taxonomy_tsv, potential_fields, potential_rows)
+
+            # Recreate a report for every database used by the original batch.
+            # Accepted manual candidates replace that isolate's NOT_ASSEMBLED
+            # row without altering the source assembly/QC status.
+            database_assignment_reports: dict[str, Path] = {}
+            database_potential_reports: dict[str, Path] = {}
+            all_database_assignment_rows: list[dict[str, object]] = []
+            all_database_potential_rows: list[dict[str, object]] = []
+            for database in taxonomy_databases:
+                db_name = str(database.get('name') or '').strip()
+                if not db_name:
+                    continue
+                safe_db = _taxonomy_database_safe_name(db_name)
+                source_report = taxonomy_source_dir / f'final_taxonomic_assignments_{safe_db}.tsv'
+                report_rows = _read_tsv(source_report) if source_report.is_file() else []
+                report_fields = list(report_rows[0].keys()) if report_rows else [
+                    'sequence_id', 'database', 'best_hit', 'best_identity', 'taxonomy',
+                    'source_classifier_confidence', 'query_coverage', 'target_coverage',
+                    'alignment_length', 'query_length', 'target_length', 'mismatches',
+                    'gaps', 'assignment_status', 'taxonomy_support_pct',
+                    'taxonomy_lead_pct_points', 'assigned_rank', 'evidence_tier',
+                    'candidate_count', 'qualified_hit_count', 'near_best_hit_count',
+                    'alignment_evidence_status', 'assignment_evidence_level',
+                    'evidence_interpretation', 'reference_fasta', 'taxonomy_table',
+                ]
+                for extra in (
+                    'sequence_type', 'manual_acceptance_status', 'selected_candidate_id',
+                    'selected_read_ids', 'selected_primers', 'selected_source_files',
+                    'manual_reviewer', 'manual_accepted_at', 'manual_acceptance_notes',
+                    'original_assembly_status', 'sequence_sha256',
+                ):
+                    if extra not in report_fields:
+                        report_fields.append(extra)
+                for existing_row in report_rows:
+                    for field in report_fields:
+                        existing_row.setdefault(field, '')
+                report_index = {str(row.get('sequence_id') or ''): index for index, row in enumerate(report_rows)}
+                db_potential_source = taxonomy_source_dir / f'potential_taxonomic_assignments_{safe_db}.tsv'
+                potential_db_rows = _read_tsv(db_potential_source) if db_potential_source.is_file() else []
+                potential_db_fields = list(potential_db_rows[0].keys()) if potential_db_rows else [
+                    'sequence_id', 'database', 'target_id', 'identity_pct',
+                    'query_coverage_pct', 'target_coverage_pct', 'alignment_length',
+                    'taxonomy', 'near_best', 'evidence_tier', 'hit_rank',
+                ]
+                for extra in ('sequence_type', 'selected_candidate_id', 'review_flag'):
+                    if extra not in potential_db_fields:
+                        potential_db_fields.append(extra)
+                for existing_hit in potential_db_rows:
+                    for field in potential_db_fields:
+                        existing_hit.setdefault(field, '')
+
+                for sid, record, _sequence in included_manual:
+                    evidence = record.get('_taxonomy_evidence') or self.manual_sequence_evidence.get(sid) or {}
+                    summary = next((
+                        dict(item) for item in evidence.get('database_assignments', [])
+                        if str(item.get('database') or '') == db_name
+                    ), None)
+                    if summary is None:
+                        summary = {
+                            'taxonomy': 'NA', 'assigned_rank': 'NA', 'status': 'NOT_SCREENED',
+                            'best_hit': '', 'best_identity': '', 'best_query_coverage': '',
+                            'best_target_coverage': '', 'qualified_hit_count': 0,
+                            'near_best_hit_count': 0, 'assignment_confidence': 'NONE',
+                            'assignment_basis': 'NOT_SCREENED',
+                            'best_guess_reason': str(evidence.get('taxonomy_error') or 'No result for this database.'),
+                        }
+                    manual_row = {
+                        'sequence_id': sid,
+                        'database': db_name,
+                        'best_hit': summary.get('best_hit', ''),
+                        'best_identity': summary.get('best_identity', ''),
+                        'taxonomy': summary.get('taxonomy', 'NA'),
+                        'source_classifier_confidence': summary.get('source_classifier_confidence', ''),
+                        'query_coverage': summary.get('best_query_coverage', ''),
+                        'target_coverage': summary.get('best_target_coverage', ''),
+                        'alignment_length': summary.get('alignment_length', ''),
+                        'query_length': summary.get('query_length', ''),
+                        'target_length': summary.get('target_length', ''),
+                        'mismatches': summary.get('mismatches', ''),
+                        'gaps': summary.get('gaps', ''),
+                        'assignment_status': summary.get('status', 'NOT_SCREENED'),
+                        'taxonomy_support_pct': summary.get('taxonomy_support_pct', ''),
+                        'taxonomy_lead_pct_points': summary.get('taxonomy_lead_pct_points', ''),
+                        'assigned_rank': summary.get('assigned_rank', 'NA'),
+                        'evidence_tier': summary.get('evidence_tier', summary.get('assignment_basis', 'NONE')),
+                        'candidate_count': summary.get('candidate_count', summary.get('best_guess_reference_count', 0)),
+                        'qualified_hit_count': summary.get('qualified_hit_count', 0),
+                        'near_best_hit_count': summary.get('near_best_hit_count', 0),
+                        'alignment_evidence_status': summary.get('alignment_evidence_status', 'NOT_ASSESSED'),
+                        'assignment_evidence_level': summary.get('assignment_evidence_level', summary.get('assignment_confidence', 'UNRESOLVED')),
+                        'evidence_interpretation': summary.get('best_guess_reason', summary.get('support', '')),
+                        'reference_fasta': summary.get('reference_fasta', database.get('reference_fasta', '')),
+                        'taxonomy_table': summary.get('taxonomy_table', database.get('taxonomy_table', '')),
+                        'sequence_type': record.get('sequence_type', 'MANUAL_PARTIAL_READ'),
+                        'manual_acceptance_status': 'ACCEPTED',
+                        'selected_candidate_id': record.get('candidate_id', ''),
+                        'selected_read_ids': record.get('selected_read_ids', ''),
+                        'selected_primers': record.get('selected_primers', ''),
+                        'selected_source_files': record.get('source_files', ''),
+                        'manual_reviewer': record.get('reviewer', ''),
+                        'manual_accepted_at': record.get('accepted_at', ''),
+                        'manual_acceptance_notes': record.get('notes', ''),
+                        'original_assembly_status': record.get('original_assembly_status', ''),
+                        'sequence_sha256': record.get('sequence_sha256', ''),
+                    }
+                    if sid in report_index:
+                        report_rows[report_index[sid]] = manual_row
+                    else:
+                        report_index[sid] = len(report_rows)
+                        report_rows.append(manual_row)
+
+                    for hit in evidence.get('hits') or []:
+                        hit_db = str(hit.get('Database') or hit.get('database') or '')
+                        if hit_db != db_name:
+                            continue
+                        potential_db_rows.append({
+                            'sequence_id': sid,
+                            'database': db_name,
+                            'target_id': str(hit.get('TargetID') or ''),
+                            'identity_pct': str(hit.get('Identity') or ''),
+                            'query_coverage_pct': str(hit.get('QueryCoverage') or ''),
+                            'target_coverage_pct': str(hit.get('TargetCoverage') or ''),
+                            'alignment_length': str(hit.get('AlignmentLength') or ''),
+                            'taxonomy': str(hit.get('Taxonomy') or ''),
+                            'near_best': str(hit.get('NearBest') or ''),
+                            'evidence_tier': str(hit.get('EvidenceTier') or ''),
+                            'hit_rank': '',
+                            'sequence_type': str(record.get('sequence_type') or ''),
+                            'selected_candidate_id': str(record.get('candidate_id') or ''),
+                            'review_flag': 'MANUALLY_ACCEPTED_CANDIDATE',
+                        })
+
+                report_path = rebuild_dir / f'final_taxonomic_assignments_{safe_db}.tsv'
+                _atomic_write_tsv(report_path, report_fields, report_rows)
+                potential_path = rebuild_dir / f'potential_taxonomic_assignments_{safe_db}.tsv'
+                _atomic_write_tsv(potential_path, potential_db_fields, potential_db_rows)
+                database_assignment_reports[db_name] = report_path
+                database_potential_reports[db_name] = potential_path
+                all_database_assignment_rows.extend(report_rows)
+                all_database_potential_rows.extend(potential_db_rows)
+
+            if database_assignment_reports:
+                combined_db_report = rebuild_dir / 'final_taxonomic_assignments_all_databases.tsv'
+                combined_db_fields = list(all_database_assignment_rows[0].keys()) if all_database_assignment_rows else ['sequence_id', 'database']
+                _atomic_write_tsv(combined_db_report, combined_db_fields, all_database_assignment_rows)
+                combined_db_potential = rebuild_dir / 'potential_taxonomic_assignments_all_databases.tsv'
+                combined_potential_fields = list(all_database_potential_rows[0].keys()) if all_database_potential_rows else [
+                    'sequence_id', 'database', 'target_id', 'identity_pct', 'query_coverage_pct',
+                    'target_coverage_pct', 'alignment_length', 'taxonomy', 'near_best', 'evidence_tier', 'hit_rank',
+                ]
+                _atomic_write_tsv(combined_db_potential, combined_potential_fields, all_database_potential_rows)
+                # The long-format all-database table is also the canonical combined
+                # potential-hit report in a rebuilt bundle.
+                _atomic_write_tsv(potential_taxonomy_tsv, combined_potential_fields, all_database_potential_rows)
+            else:
+                combined_db_report = None
+                combined_db_potential = None
+
+            selection_rows = [
+                {key: value for key, value in record.items() if not str(key).startswith('_')}
+                for sid, record in sorted(self.manual_sequence_selections.items())
+                if str(record.get('batch_name') or '') == batch_name
+            ]
+            selection_fields = list(selection_rows[0].keys()) if selection_rows else [
+                'sequence_id', 'batch_name', 'candidate_id', 'sequence_type', 'candidate_type',
+                'selected_read_ids', 'selected_primers', 'source_files', 'candidate_qc_class',
+                'original_assembly_status', 'sequence_length', 'sequence_sha256',
+                'input_signature', 'reviewer', 'accepted_at', 'notes', 'taxonomy',
+                'assigned_rank', 'taxonomy_status', 'taxonomy_support', 'best_hit',
+                'best_identity', 'best_query_coverage', 'best_target_coverage',
+                'qualified_hit_count', 'near_best_hit_count', 'taxonomy_error',
+                'assignment_confidence', 'assignment_basis', 'best_guess_reason',
+                'consensus_taxonomy', 'consensus_assigned_rank', 'consensus_status',
+                'taxonomy_support_pct', 'taxonomy_lead_pct_points',
+                'best_guess_supporting_reference_count', 'best_guess_reference_count',
+            ]
+            selections_tsv = rebuild_dir / 'manual_sequence_selections.tsv'
+            _atomic_write_tsv(selections_tsv, selection_fields, selection_rows)
+            manual_fasta = rebuild_dir / 'manual_sequence_selections.fasta'
+            _atomic_write_fasta(manual_fasta, [(sid, sequence) for sid, _, sequence in included_manual])
+
+            rebuild_manifest = {
+                'batch_name': batch_name,
+                'source_batch_directory': str(batch_dir),
+                'created_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                'assembled_consensus_count': len(assembled_records),
+                'manually_accepted_sequence_count': len(included_manual),
+                'combined_accepted_sequence_count': len(combined_records),
+                'skipped_manual_selections': skipped_manual,
+                'assembly_statuses_preserved': True,
+                'assembled_fasta_is_original_consensus_only': True,
+                'manual_sequences_are_separate_records': True,
+                'taxonomy_databases': [str(item.get('name') or '') for item in taxonomy_databases],
+                'manual_candidate_taxonomy': manual_taxonomy_stage,
+                'per_database_assignment_reports': {name: str(path) for name, path in database_assignment_reports.items()},
+                'per_database_potential_reports': {name: str(path) for name, path in database_potential_reports.items()},
+            }
+            (rebuild_dir / 'cohort_rebuild_manifest.json').write_text(
+                json.dumps(rebuild_manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
+            )
+            bundle = self.out / f'{batch_name}_final_cohort_outputs_{stamp}.zip'
+            with zipfile.ZipFile(bundle, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                for path in sorted(rebuild_dir.rglob('*')):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(rebuild_dir).as_posix())
+
+            relative = lambda path: '/artifact?path=' + urllib.parse.quote(path.relative_to(self.out).as_posix())
+            return {
+                'batch_name': batch_name,
+                'rebuild_directory': str(rebuild_dir),
+                'bundle': bundle.name,
+                'bundle_url': '/artifact?path=' + urllib.parse.quote(bundle.name),
+                'final_taxonomic_assignments_url': relative(final_taxonomy_tsv),
+                'potential_taxonomic_assignments_url': relative(potential_taxonomy_tsv),
+                'all_assembled_isolates_fasta_url': relative(assembled_fasta),
+                'all_accepted_marker_sequences_fasta': str(combined_fasta),
+                'all_accepted_marker_sequences_url': relative(combined_fasta),
+                'manual_sequence_selections_url': relative(selections_tsv),
+                'database_assignment_reports': {
+                    name: {'path': str(path), 'url': relative(path)}
+                    for name, path in database_assignment_reports.items()
+                },
+                'database_potential_reports': {
+                    name: {'path': str(path), 'url': relative(path)}
+                    for name, path in database_potential_reports.items()
+                },
+                'all_databases_assignment_report_url': relative(combined_db_report) if combined_db_report else '',
+                'all_databases_potential_report_url': relative(combined_db_potential) if combined_db_potential else '',
+                'assembled_consensus_count': len(assembled_records),
+                'manually_accepted_sequence_count': len(included_manual),
+                'combined_accepted_sequence_count': len(combined_records),
+                'skipped_manual_selections': skipped_manual,
+                'manual_taxonomy_stage': manual_taxonomy_stage,
+            }
+
     def process_all(self, data: dict) -> dict:
-        """Run Paper Trail once across the loaded map and create a download bundle."""
+        """Run Paper Trail, assign taxonomy to final consensuses and bundle results."""
+        import shutil
         if not self.map_rows:
             raise ValueError('Load a Mailroom sample map or create a quick map from selected AB1 files first')
         missing = [row['file'] for row in self.map_rows if not Path(row['file']).is_file()]
@@ -2837,13 +4951,27 @@ class SangerStudio:
             raise ValueError('N-percent warning/failure thresholds must satisfy 0 <= warning <= failure <= 100')
 
         rerun_taxonomy = bool(data.get('rerun_taxonomy'))
-        if rerun_taxonomy and not self.screen_ref:
+        selected_taxonomy_databases = self.selected_taxonomy_databases()
+        if rerun_taxonomy and not selected_taxonomy_databases:
             raise ValueError(
-                'VSEARCH re-screening was requested, but no taxonomy reference FASTA is configured. '
-                'Load onboarding results for the existing assignments, or configure a reference in the optional re-screening section.'
+                'Fresh read-level screening was requested, but no taxonomy databases are selected. '
+                'Select at least one database in the taxonomy database panel.'
             )
 
         with self.lock:
+            # Refresh again inside the execution lock so a configuration edit
+            # made while this request was waiting cannot be missed. The returned
+            # list is then held as this batch's immutable database snapshot.
+            selected_taxonomy_databases = self.selected_taxonomy_databases()
+            if rerun_taxonomy and not selected_taxonomy_databases:
+                raise ValueError(
+                    'Fresh read-level screening was requested, but no taxonomy databases are selected. '
+                    'Select at least one database in the taxonomy database panel.'
+                )
+            # Process All always performs final-consensus classification when
+            # databases are selected, even when optional read-level screening is
+            # disabled. Validate mappings before base-calling/QC/assembly begins.
+            _validate_taxonomy_database_configuration(selected_taxonomy_databases)
             stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
             batch_name = f'{stamp}_batch_{uuid.uuid4().hex[:6]}'
             job_dir = self.jobs / batch_name
@@ -2851,6 +4979,9 @@ class SangerStudio:
             map_path = job_dir / 'resolved_read_map.tsv'
             _write_map(map_path, self.map_rows)
             sample_ids = {row['sequence_id'] for row in self.map_rows}
+            sample_input_signatures = {
+                sid: self._sample_input_signature(sid) for sid in sorted(sample_ids)
+            }
             batch_decisions = [self.decisions[key] for key in sorted(sample_ids) if key in self.decisions]
             batch_review_path = job_dir / 'marker_review_decisions.tsv'
             if batch_decisions:
@@ -2870,16 +5001,25 @@ class SangerStudio:
                 manual_fallback_read_selections=manual_read_selections,
             )
             manifest.data['sample_count'] = len({row['sequence_id'] for row in self.map_rows})
+            manifest.data['sample_input_signatures'] = sample_input_signatures
+            taxonomy_config_record = None
+            taxonomy_config_path = Path(getattr(self, 'taxonomy_databases_path', '') or '')
+            if taxonomy_config_path.is_file():
+                taxonomy_config_record = manifest.add_input(
+                    taxonomy_config_path, role='taxonomy_database_configuration', required=False,
+                )
+            manifest.data['taxonomy_database_selection'] = {
+                'configuration_path': str(taxonomy_config_path.resolve()) if taxonomy_config_record else '',
+                'configuration_sha256': (taxonomy_config_record or {}).get('sha256', ''),
+                'selected_databases': [dict(item) for item in selected_taxonomy_databases],
+                'selection_captured_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            }
             if self.map_path and self.map_path.is_file():
                 manifest.add_input(self.map_path, role='source_sample_map')
             if self.review_path.is_file():
                 manifest.add_input(self.review_path, role='manual_review_decisions')
-            if rerun_taxonomy and self.screen_ref:
-                manifest.add_input(self.screen_ref, role='taxonomy_screen_reference')
-            if rerun_taxonomy and self.screen_taxa:
-                manifest.add_input(self.screen_taxa, role='taxonomy_screen_mapping')
             manifest.data['taxonomy_screen'] = {
-                'mode': 'fresh_vsearch' if rerun_taxonomy else (
+                'mode': 'fresh_core_classifier' if rerun_taxonomy else (
                     'assistant_onboarding_cache' if self.onboarding_taxonomy else 'disabled'
                 ),
                 'enabled': rerun_taxonomy,
@@ -2899,7 +5039,7 @@ class SangerStudio:
             if rerun_taxonomy:
                 manifest.add_stage(
                     'taxonomy_screen', 'RUNNING',
-                    detail=f'Fresh VSEARCH screening of current trimmed reads against {Path(self.screen_ref).name}',
+                    detail=f'Core classifier screening of current trimmed reads against {len(selected_taxonomy_databases)} selected database(s); primary={Path(self.screen_ref).name}',
                 )
             try:
                 output = paper_trail.run_paper_trail(
@@ -2917,18 +5057,23 @@ class SangerStudio:
                     min_overlap_identity=settings['min_overlap_identity'],
                     screen_ref=self.screen_ref or None if rerun_taxonomy else None,
                     screen_taxa=self.screen_taxa or None if rerun_taxonomy else None,
+                    taxonomy_databases=selected_taxonomy_databases if rerun_taxonomy else None,
                     selected_read_ids=manual_read_selections,
                     threads=4,
                     assemble=True,
                 )
-                taxonomy_summary_path = job_dir / 'read_taxonomy_screen' / 'taxonomy.tsv'
-                taxonomy_hits_path = job_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits.tsv'
+                taxonomy_summary_path = job_dir / 'read_taxonomy_screen' / 'taxonomy_all_databases.tsv'
+                if not taxonomy_summary_path.is_file():
+                    taxonomy_summary_path = job_dir / 'read_taxonomy_screen' / 'taxonomy.tsv'
+                taxonomy_hits_path = job_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits_all_databases.tsv'
+                if not taxonomy_hits_path.is_file():
+                    taxonomy_hits_path = job_dir / 'read_taxonomy_screen' / 'read_taxonomy_hits.tsv'
                 taxonomy_assignment_count = max(0, len(_read_tsv(taxonomy_summary_path))) if taxonomy_summary_path.is_file() else 0
                 taxonomy_hit_count = max(0, len(_read_tsv(taxonomy_hits_path))) if taxonomy_hits_path.is_file() else 0
                 if rerun_taxonomy:
                     manifest.add_stage(
                         'taxonomy_screen', 'COMPLETE',
-                        detail=(f'Fresh VSEARCH completed against {Path(self.screen_ref).name}: '
+                        detail=(f'Core classifier completed across {len(selected_taxonomy_databases)} selected database(s); primary: {Path(self.screen_ref).name}. '
                                 f'{taxonomy_assignment_count} read assignment(s), {taxonomy_hit_count} candidate hit(s)'),
                     )
                 batch_taxonomy_freshness = 'NOT_USED'
@@ -2936,6 +5081,333 @@ class SangerStudio:
                     batch_taxonomy_freshness = self._write_pre_screened_batch_taxonomy(
                         job_dir, current_trimmed_fasta=output.get('trimmed_fasta'),
                     )
+                # Taxonomic assignment is delegated to the same core BranchManager
+                # classifier used by Assistant. Sanger-specific assembly/QC remains
+                # in Paper Trail; no local Sanger resolver is used here.
+                assembled_records = []
+                assembled_fasta_path = Path(output.get('assembled_fasta') or '')
+                if assembled_fasta_path.is_file():
+                    for header, sequence in paper_trail.read_fasta(str(assembled_fasta_path)):
+                        sequence_id = str(header).strip()
+                        sequence = ''.join(str(sequence).split()).upper()
+                        if sequence:
+                            assembled_records.append((sequence_id, sequence))
+                final_fasta = job_dir / 'all_assembled_isolates.fasta'
+                final_taxonomy_tsv = job_dir / 'final_taxonomic_assignments.tsv'
+                final_rows: list[dict[str, object]] = []
+                # Use the database snapshot captured under the run lock above;
+                # do not reload configuration midway through this batch.
+                core_taxonomy_result = None
+                taxonomy_dir = job_dir / 'assembled_taxonomy_screen'
+                if assembled_records:
+                    _atomic_write_fasta(final_fasta, assembled_records)
+                    if selected_taxonomy_databases:
+                        query_fasta = taxonomy_dir / 'assembled_isolates.fasta'
+                        taxonomy_dir.mkdir(parents=True, exist_ok=True)
+                        _atomic_write_fasta(query_fasta, assembled_records)
+                        core_taxonomy_result = _core_classify_fasta(
+                            query_fasta, taxonomy_dir, selected_taxonomy_databases, threads=4,
+                        )
+                        primary_name = str(core_taxonomy_result['primary_database'])
+                        primary_rows = {
+                            str(row['sequence_id']): row
+                            for row in core_taxonomy_result['assignment_rows']
+                            if str(row.get('database')) == primary_name
+                        }
+                        all_database_rows = list(core_taxonomy_result['assignment_rows'])
+                        conflicts_by_database: dict[str, dict[str, int]] = {}
+                        for db in selected_taxonomy_databases:
+                            name = str(db['name'])
+                            safe = _taxonomy_database_safe_name(name)
+                            conflict_path = taxonomy_dir / f'taxonomy_conflicts_{safe}.tsv'
+                            conflict_counts: dict[str, int] = {}
+                            if conflict_path.is_file():
+                                for conflict in _read_tsv(conflict_path):
+                                    query_id = str(conflict.get('Query') or '').strip()
+                                    if query_id:
+                                        conflict_counts[query_id] = conflict_counts.get(query_id, 0) + 1
+                            conflicts_by_database[name] = conflict_counts
+
+                        for sequence_id, sequence in assembled_records:
+                            row = primary_rows.get(sequence_id, {})
+                            status = str(row.get('assignment_status') or 'UNRESOLVED')
+                            taxonomy = str(row.get('taxonomy') or 'NA')
+                            assigned_rank = str(row.get('assigned_rank') or 'NA')
+                            flags = []
+                            if status not in {'CONFIDENT'}:
+                                flags.append(f'CORE_CLASSIFIER_{status}')
+                            if str(row.get('evidence_tier') or '').startswith('DIAGNOSTIC_'):
+                                flags.append('DIAGNOSTIC_ONLY_EVIDENCE')
+                            conflict_count = conflicts_by_database.get(primary_name, {}).get(sequence_id, 0)
+                            if conflict_count:
+                                flags.append('TAXONOMY_CONFLICTS_REPORTED_BY_CORE_CLASSIFIER')
+                            assignments_for_isolate = [
+                                item for item in all_database_rows
+                                if str(item.get('sequence_id')) == sequence_id
+                            ]
+                            final_rows.append({
+                                'sequence_id': sequence_id,
+                                'assembly_status': 'ASSEMBLED',
+                                'sequence_length': str(len(sequence)),
+                                'taxonomy': taxonomy,
+                                'assigned_rank': assigned_rank,
+                                'taxonomy_status': status,
+                                'primary_assignment_method': 'CORE_BRANCHMANAGER_CLASSIFIER',
+                                'assignment_confidence': str(row.get('assignment_evidence_level') or 'UNRESOLVED'),
+                                'assignment_basis': str(row.get('evidence_tier') or ''),
+                                'best_guess_reason': str(row.get('evidence_interpretation') or ''),
+                                'best_guess_supporting_reference_count': '',
+                                'best_guess_reference_count': str(row.get('candidate_count') or 0),
+                                'consensus_taxonomy': taxonomy,
+                                'consensus_assigned_rank': assigned_rank,
+                                'consensus_status': status,
+                                'lca_taxonomy': '', 'lca_rank': 'NA',
+                                'near_best_lca_taxonomy': '', 'near_best_lca_rank': 'NA',
+                                'all_qualified_lca_taxonomy': '', 'all_qualified_lca_rank': 'NA',
+                                'taxonomy_support': str(row.get('evidence_interpretation') or ''),
+                                'taxonomy_support_pct': str(row.get('taxonomy_support_pct') if row.get('taxonomy_support_pct') is not None else ''),
+                                'taxonomy_lead_pct_points': str(row.get('taxonomy_lead_pct_points') if row.get('taxonomy_lead_pct_points') is not None else ''),
+                                'near_best_supporting_hit_count': '',
+                                'near_best_conflicting_hit_count': str(conflict_count),
+                                'near_best_conflicting_target_ids': '',
+                                'best_hit': str(row.get('best_hit') or ''),
+                                'best_identity': str(row.get('best_identity') if row.get('best_identity') is not None else ''),
+                                'best_query_coverage': str(row.get('query_coverage') if row.get('query_coverage') is not None else ''),
+                                'best_target_coverage': str(row.get('target_coverage') if row.get('target_coverage') is not None else ''),
+                                'qualified_hit_count': str(row.get('qualified_hit_count') or 0),
+                                'near_best_hit_count': str(row.get('near_best_hit_count') or 0),
+                                'review_flags': ';'.join(flags),
+                                'review_recommended': 'yes' if flags else 'no',
+                                'sequence_sha256': hashlib.sha256(sequence.encode('ascii')).hexdigest(),
+                                'reference_fasta': str(row.get('reference_fasta') or self.screen_ref or ''),
+                                'primary_taxonomy_database': primary_name,
+                                'database_assignments': json.dumps(assignments_for_isolate, ensure_ascii=False),
+                            })
+
+                        # Extend each per-database report with explicit NOT_ASSEMBLED
+                        # rows so all selected databases share the same isolate set.
+                        assembled_ids = {sid for sid, _sequence in assembled_records}
+                        all_isolate_ids = [
+                            str(row.get('SequenceID') or row.get('sequence_id') or '').strip()
+                            for row in _read_tsv(output['assembly_tsv'])
+                            if str(row.get('SequenceID') or row.get('sequence_id') or '').strip()
+                        ]
+                        for db in selected_taxonomy_databases:
+                            name = str(db['name'])
+                            safe = _taxonomy_database_safe_name(name)
+                            report_path = Path(core_taxonomy_result['report_paths'][name])
+                            report_rows = _read_tsv(report_path)
+                            for sid in all_isolate_ids:
+                                if sid not in assembled_ids:
+                                    report_rows.append({
+                                        'sequence_id': sid, 'database': name,
+                                        'best_hit': 'NA', 'best_identity': '0',
+                                        'taxonomy': 'NA', 'source_classifier_confidence': '',
+                                        'query_coverage': '', 'target_coverage': '',
+                                        'alignment_length': '', 'query_length': '', 'target_length': '',
+                                        'mismatches': '', 'gaps': '', 'assignment_status': 'NOT_ASSEMBLED',
+                                        'taxonomy_support_pct': '0', 'taxonomy_lead_pct_points': '0',
+                                        'assigned_rank': 'NA', 'evidence_tier': 'NONE',
+                                        'candidate_count': '0', 'alignment_evidence_status': 'NOT_ASSESSED',
+                                        'assignment_evidence_level': 'UNRESOLVED',
+                                        'evidence_interpretation': 'No final consensus sequence was available.',
+                                        'reference_fasta': str(db['reference_fasta']),
+                                        'taxonomy_table': str(db.get('taxonomy_table') or ''),
+                                    })
+                            _write_tsv(report_path, list(report_rows[0].keys()) if report_rows else ['sequence_id', 'database'], report_rows)
+                        combined_rows = []
+                        for db in selected_taxonomy_databases:
+                            safe = _taxonomy_database_safe_name(db['name'])
+                            combined_rows.extend(_read_tsv(taxonomy_dir / f'final_taxonomic_assignments_{safe}.tsv'))
+                        combined_fields = list(combined_rows[0].keys()) if combined_rows else [
+                            'sequence_id', 'database', 'taxonomy', 'assigned_rank', 'assignment_status',
+                        ]
+                        _write_tsv(taxonomy_dir / 'final_taxonomic_assignments_all_databases.tsv', combined_fields, combined_rows)
+                    else:
+                        for sequence_id, sequence in assembled_records:
+                            final_rows.append({
+                                'sequence_id': sequence_id, 'assembly_status': 'ASSEMBLED',
+                                'sequence_length': str(len(sequence)), 'taxonomy': 'NA',
+                                'assigned_rank': 'NA', 'taxonomy_status': 'NOT_SCREENED',
+                                'primary_assignment_method': 'NOT_SCREENED',
+                                'assignment_confidence': 'NONE', 'assignment_basis': 'NOT_SCREENED',
+                                'best_guess_reason': 'No taxonomy databases are selected.',
+                                'best_guess_supporting_reference_count': '0', 'best_guess_reference_count': '0',
+                                'consensus_taxonomy': '', 'consensus_assigned_rank': 'NA',
+                                'consensus_status': 'NOT_SCREENED', 'lca_taxonomy': '', 'lca_rank': 'NA',
+                                'taxonomy_support': 'No taxonomy databases are selected.',
+                                'best_hit': '', 'best_identity': '', 'best_query_coverage': '',
+                                'best_target_coverage': '', 'qualified_hit_count': '0',
+                                'near_best_hit_count': '0',
+                                'sequence_sha256': hashlib.sha256(sequence.encode('ascii')).hexdigest(),
+                                'reference_fasta': '',
+                            })
+                taxonomy_fields = [
+                    'sequence_id', 'assembly_status', 'sequence_length', 'taxonomy',
+                    'assigned_rank', 'taxonomy_status', 'primary_assignment_method',
+                    'assignment_confidence', 'assignment_basis', 'best_guess_reason',
+                    'best_guess_supporting_reference_count', 'best_guess_reference_count',
+                    'consensus_taxonomy', 'consensus_assigned_rank', 'consensus_status',
+                    'lca_taxonomy', 'lca_rank', 'near_best_lca_taxonomy',
+                    'near_best_lca_rank', 'all_qualified_lca_taxonomy',
+                    'all_qualified_lca_rank', 'taxonomy_support', 'taxonomy_support_pct',
+                    'taxonomy_lead_pct_points', 'near_best_supporting_hit_count',
+                    'near_best_conflicting_hit_count', 'near_best_conflicting_target_ids',
+                    'best_hit', 'best_identity', 'best_query_coverage', 'best_target_coverage',
+                    'qualified_hit_count', 'near_best_hit_count', 'review_flags',
+                    'review_recommended', 'sequence_sha256', 'reference_fasta',
+                    'primary_taxonomy_database', 'database_assignments',
+                ]
+                assembled_ids = {sid for sid, _sequence in assembled_records}
+                for assembly_row in _read_tsv(output['assembly_tsv']):
+                    sid = str(assembly_row.get('SequenceID') or assembly_row.get('sequence_id') or '').strip()
+                    if not sid or sid in assembled_ids or any(str(item.get('sequence_id')) == sid for item in final_rows):
+                        continue
+                    status_text = str(assembly_row.get('AssemblyStatus') or assembly_row.get('Status') or assembly_row.get('QCClass') or 'NOT_ASSEMBLED')
+                    per_database_unassembled = [{
+                        'sequence_id': sid, 'database': str(db['name']),
+                        'best_hit': 'NA', 'best_identity': '0', 'taxonomy': 'NA',
+                        'source_classifier_confidence': '', 'query_coverage': '', 'target_coverage': '',
+                        'alignment_length': '', 'query_length': '', 'target_length': '',
+                        'mismatches': '', 'gaps': '', 'assignment_status': 'NOT_ASSEMBLED',
+                        'taxonomy_support_pct': '0', 'taxonomy_lead_pct_points': '0',
+                        'assigned_rank': 'NA', 'evidence_tier': 'NONE', 'candidate_count': '0',
+                        'alignment_evidence_status': 'NOT_ASSESSED', 'assignment_evidence_level': 'UNRESOLVED',
+                        'evidence_interpretation': 'No final consensus sequence was available.',
+                        'reference_fasta': str(db['reference_fasta']),
+                        'taxonomy_table': str(db.get('taxonomy_table') or ''),
+                    } for db in selected_taxonomy_databases]
+                    final_rows.append({
+                        'sequence_id': sid,
+                        'assembly_status': status_text,
+                        'sequence_length': str(assembly_row.get('ConsensusLength') or assembly_row.get('FinalLength') or ''),
+                        'taxonomy': 'NA', 'assigned_rank': 'NA',
+                        'taxonomy_status': 'NOT_ASSEMBLED',
+                        'primary_assignment_method': 'NOT_ASSEMBLED',
+                        'assignment_confidence': 'NONE', 'assignment_basis': 'NOT_ASSEMBLED',
+                        'best_guess_reason': 'No final consensus sequence was present in assembled FASTA.',
+                        'best_guess_supporting_reference_count': '0', 'best_guess_reference_count': '0',
+                        'consensus_taxonomy': '', 'consensus_assigned_rank': 'NA',
+                        'consensus_status': 'NOT_ASSEMBLED',
+                        'lca_taxonomy': '', 'lca_rank': 'NA',
+                        'near_best_lca_taxonomy': '', 'near_best_lca_rank': 'NA',
+                        'all_qualified_lca_taxonomy': '', 'all_qualified_lca_rank': 'NA',
+                        'taxonomy_support': 'No final consensus sequence was present in assembled FASTA.',
+                        'taxonomy_support_pct': '0', 'taxonomy_lead_pct_points': '0',
+                        'near_best_supporting_hit_count': '0',
+                        'near_best_conflicting_hit_count': '0', 'near_best_conflicting_target_ids': '',
+                        'best_hit': '', 'best_identity': '', 'best_query_coverage': '', 'best_target_coverage': '',
+                        'qualified_hit_count': '0', 'near_best_hit_count': '0',
+                        'review_flags': '', 'review_recommended': 'no', 'sequence_sha256': '',
+                        'reference_fasta': '', 'primary_taxonomy_database': core_taxonomy_result.get('primary_database', '') if core_taxonomy_result else '',
+                        'database_assignments': json.dumps(per_database_unassembled, ensure_ascii=False),
+                    })
+                _write_tsv(final_taxonomy_tsv, taxonomy_fields, final_rows)
+                potential_taxonomy_tsv = job_dir / 'potential_taxonomic_assignments.tsv'
+                potential_taxonomy_all = (
+                    Path(core_taxonomy_result['combined_potential_report'])
+                    if core_taxonomy_result else None
+                )
+                if potential_taxonomy_all and potential_taxonomy_all.is_file():
+                    shutil.copy2(potential_taxonomy_all, potential_taxonomy_tsv)
+                else:
+                    _write_tsv(potential_taxonomy_tsv, [
+                        'sequence_id', 'database', 'target_id', 'identity_pct',
+                        'query_coverage_pct', 'target_coverage_pct', 'alignment_length',
+                        'taxonomy', 'near_best', 'evidence_tier', 'hit_rank',
+                    ], [])
+                if selected_taxonomy_databases and core_taxonomy_result is None:
+                    # Even an all-unassembled batch gets one explicit per-database report
+                    # with every isolate represented as NOT_ASSEMBLED.
+                    empty_rows = []
+                    empty_potential_fields = [
+                        'sequence_id', 'database', 'target_id', 'identity_pct',
+                        'query_coverage_pct', 'target_coverage_pct', 'alignment_length',
+                        'taxonomy', 'near_best', 'evidence_tier', 'hit_rank',
+                    ]
+                    report_paths: dict[str, str] = {}
+                    potential_paths: dict[str, str] = {}
+                    for database in selected_taxonomy_databases:
+                        db_name = str(database['name'])
+                        safe_db = _taxonomy_database_safe_name(db_name)
+                        rows_for_db = [{
+                            'sequence_id': str(row.get('sequence_id') or ''), 'database': db_name,
+                            'best_hit': 'NA', 'best_identity': '0', 'taxonomy': 'NA',
+                            'source_classifier_confidence': '', 'query_coverage': '', 'target_coverage': '',
+                            'alignment_length': '', 'query_length': '', 'target_length': '',
+                            'mismatches': '', 'gaps': '', 'assignment_status': 'NOT_ASSEMBLED',
+                            'taxonomy_support_pct': '0', 'taxonomy_lead_pct_points': '0',
+                            'assigned_rank': 'NA', 'evidence_tier': 'NONE', 'candidate_count': '0',
+                            'qualified_hit_count': '0', 'near_best_hit_count': '0',
+                            'alignment_evidence_status': 'NOT_ASSESSED', 'assignment_evidence_level': 'UNRESOLVED',
+                            'evidence_interpretation': 'No final consensus sequence was available.',
+                            'reference_fasta': str(database['reference_fasta']),
+                            'taxonomy_table': str(database.get('taxonomy_table') or ''),
+                        } for row in final_rows]
+                        report_path = taxonomy_dir / f'final_taxonomic_assignments_{safe_db}.tsv'
+                        _write_tsv(report_path, list(rows_for_db[0].keys()) if rows_for_db else ['sequence_id', 'database'], rows_for_db)
+                        potential_path = taxonomy_dir / f'potential_taxonomic_assignments_{safe_db}.tsv'
+                        _write_tsv(potential_path, empty_potential_fields, [])
+                        report_paths[db_name] = str(report_path)
+                        potential_paths[db_name] = str(potential_path)
+                        empty_rows.extend(rows_for_db)
+                    combined_path = taxonomy_dir / 'final_taxonomic_assignments_all_databases.tsv'
+                    _write_tsv(combined_path, list(empty_rows[0].keys()) if empty_rows else ['sequence_id', 'database'], empty_rows)
+                    potential_combined = taxonomy_dir / 'potential_taxonomic_assignments_all_databases.tsv'
+                    _write_tsv(potential_combined, empty_potential_fields, [])
+                    core_taxonomy_result = {
+                        'primary_database': str(selected_taxonomy_databases[0]['name']),
+                        'assignment_rows': empty_rows,
+                        'report_paths': report_paths,
+                        'potential_paths': potential_paths,
+                        'combined_report': str(combined_path),
+                        'combined_potential_report': str(potential_combined),
+                        'classifier_ran': False,
+                    }
+                    potential_taxonomy_all = potential_combined
+                    shutil.copy2(potential_combined, potential_taxonomy_tsv)
+                manifest.add_output(potential_taxonomy_tsv, role='potential_taxonomic_assignments')
+                manifest.add_output(final_fasta, role='all_assembled_isolates_fasta') if final_fasta.is_file() else None
+                manifest.add_output(final_taxonomy_tsv, role='final_taxonomic_assignments')
+                if core_taxonomy_result:
+                    combined_final = Path(core_taxonomy_result['combined_report'])
+                    if combined_final.is_file():
+                        manifest.add_output(combined_final, role='final_taxonomic_assignments_all_databases')
+                    manifest.add_output(potential_taxonomy_all, role='potential_taxonomic_assignments_all_databases')
+                    for name, path in core_taxonomy_result['report_paths'].items():
+                        manifest.add_output(path, role=f'final_taxonomic_assignments:{_taxonomy_database_safe_name(name)}')
+                    for name, path in core_taxonomy_result['potential_paths'].items():
+                        manifest.add_output(path, role=f'potential_taxonomic_assignments:{_taxonomy_database_safe_name(name)}')
+                    # Include the raw core classifier outputs (matches, support,
+                    # conflicts and per-database diagnostics) in the run bundle.
+                    for artifact in taxonomy_dir.glob('*'):
+                        if artifact.is_file() and artifact.name not in {
+                            'final_taxonomic_assignments_all_databases.tsv',
+                            'potential_taxonomic_assignments_all_databases.tsv',
+                        }:
+                            manifest.add_output(artifact, role='core_classifier_evidence')
+                manifest.data['primer_mapping'] = self.primer_mapping_manifest
+                manifest.data['final_consensus_taxonomy'] = {
+                    'classifier': 'branchmanager.pipeline.classify.run_all_classifications',
+                    'classifier_source_of_truth': 'core BranchManager classifier',
+                    'databases': selected_taxonomy_databases,
+                    'primary_database': core_taxonomy_result.get('primary_database') if core_taxonomy_result else None,
+                    'status': ('CORE_CLASSIFIER_COMPLETED' if core_taxonomy_result.get('classifier_ran', True) else 'NO_ASSEMBLED_SEQUENCES') if core_taxonomy_result else 'NOT_SCREENED',
+                    'same_search_tiers_as_core_branchmanager': True,
+                    'independent_sanger_taxonomy_resolver': False,
+                    'classification_manifest': (
+                        core_taxonomy_result.get('classification_manifest')
+                        if core_taxonomy_result else None
+                    ),
+                    'database_provenance': (
+                        core_taxonomy_result.get('database_provenance', [])
+                        if core_taxonomy_result else []
+                    ),
+                }
+                if self.primer_mapping_manifest:
+                    mapping_audit = job_dir / 'primer_mapping_audit.json'
+                    mapping_audit.write_text(json.dumps(self.primer_mapping_manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+                    manifest.add_output(mapping_audit, role='primer_mapping_audit')
                 if batch_decisions:
                     manifest.add_output(batch_review_path, role='marker_review_decisions')
                 manifest.add_stage('paper_trail', 'COMPLETE')
@@ -2952,6 +5424,7 @@ class SangerStudio:
                 raise
 
         report_rows = _read_tsv(output['assembly_tsv'])
+        sample_review_statuses = _batch_sample_review_statuses(report_rows)
         qc_counts: dict[str, int] = {}
         for row in report_rows:
             qc_class = row.get('QCClass') or 'UNKNOWN'
@@ -2967,19 +5440,68 @@ class SangerStudio:
                 'taxonomy_screen_tsv', 'summary',
             )},
             'qc_counts': qc_counts,
-            'taxonomy_mode': 'fresh_vsearch' if rerun_taxonomy else (
+            'sample_review_statuses': sample_review_statuses,
+            'final_taxonomic_assignments': str(final_taxonomy_tsv),
+            'final_taxonomic_assignments_url': '/artifact?path=' + urllib.parse.quote(final_taxonomy_tsv.relative_to(self.out).as_posix()),
+            'taxonomy_databases': [str(item.get('name') or '') for item in selected_taxonomy_databases],
+            'primary_taxonomy_database': core_taxonomy_result.get('primary_database', '') if core_taxonomy_result else '',
+            'database_assignment_reports': ({
+                name: {'path': path, 'url': '/artifact?path=' + urllib.parse.quote(Path(path).relative_to(self.out).as_posix())}
+                for name, path in core_taxonomy_result['report_paths'].items()
+            } if core_taxonomy_result else {}),
+            'database_potential_reports': ({
+                name: {'path': path, 'url': '/artifact?path=' + urllib.parse.quote(Path(path).relative_to(self.out).as_posix())}
+                for name, path in core_taxonomy_result['potential_paths'].items()
+            } if core_taxonomy_result else {}),
+            'all_databases_assignment_report_url': (
+                '/artifact?path=' + urllib.parse.quote(Path(core_taxonomy_result['combined_report']).relative_to(self.out).as_posix())
+                if core_taxonomy_result and Path(core_taxonomy_result['combined_report']).is_file() else ''
+            ),
+            'all_databases_potential_report_url': (
+                '/artifact?path=' + urllib.parse.quote(Path(core_taxonomy_result['combined_potential_report']).relative_to(self.out).as_posix())
+                if core_taxonomy_result and Path(core_taxonomy_result['combined_potential_report']).is_file() else ''
+            ),
+            'potential_taxonomic_assignments': str(potential_taxonomy_tsv),
+            'potential_taxonomic_assignments_url': '/artifact?path=' + urllib.parse.quote(potential_taxonomy_tsv.relative_to(self.out).as_posix()),
+            'all_assembled_isolates_fasta': str(final_fasta) if final_fasta.is_file() else '',
+            'all_assembled_isolates_fasta_url': ('/artifact?path=' + urllib.parse.quote(final_fasta.relative_to(self.out).as_posix())) if final_fasta.is_file() else '',
+            'final_taxonomy_counts': {status: sum(1 for row in final_rows if row.get('taxonomy_status') == status) for status in sorted({row.get('taxonomy_status') for row in final_rows})},
+            'taxonomy_classification_manifest': (
+                core_taxonomy_result.get('classification_manifest')
+                if core_taxonomy_result else ''
+            ),
+            'taxonomy_mode': 'fresh_core_classifier' if rerun_taxonomy else (
                 'assistant_onboarding_cache' if self.onboarding_taxonomy else 'disabled'
             ),
             'taxonomy_freshness': (
-                'FRESH_VSEARCH_RERUN' if rerun_taxonomy else batch_taxonomy_freshness
+                'FRESH_CORE_CLASSIFIER' if rerun_taxonomy else batch_taxonomy_freshness
             ),
             'taxonomy_screen_message': (
-                f'Fresh VSEARCH completed against {Path(self.screen_ref).name}: '
+                f'Core BranchManager classifier completed across {len(selected_taxonomy_databases)} selected database(s); primary: {Path(self.screen_ref).name}. '
                 f'{taxonomy_assignment_count} read assignment(s), {taxonomy_hit_count} candidate hit(s).'
                 if rerun_taxonomy else ''
             ),
         }
         self.last_batch[batch_name] = result
+        latest_payload = {
+            'batch_name': batch_name,
+            'job_dir': job_dir.relative_to(self.out).as_posix(),
+            'processed_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'sample_input_signatures': sample_input_signatures,
+            'sample_review_statuses': sample_review_statuses,
+        }
+        latest_temp = self.latest_batch_state_path.with_name(
+            f'.{self.latest_batch_state_path.name}.{uuid.uuid4().hex}.tmp'
+        )
+        try:
+            latest_temp.write_text(json.dumps(latest_payload, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+            os.replace(latest_temp, self.latest_batch_state_path)
+        finally:
+            latest_temp.unlink(missing_ok=True)
+        latest_payload['resolved_job_dir'] = str(job_dir.resolve())
+        self.latest_batch_info = latest_payload
+        result['latest_batch_available'] = True
+        result['manual_sequence_selection_count'] = 0
         return result
 
     def _write_pre_screened_batch_taxonomy(
@@ -3158,6 +5680,8 @@ def serve(*, port: int = 8765, open_browser: bool = True) -> None:
                     self._json(200, studio.choose_taxonomy_reference())
                 elif self.path == '/api/pick-taxonomy-table':
                     self._json(200, studio.choose_taxonomy_table())
+                elif self.path == '/api/set-taxonomy-databases':
+                    self._json(200, studio.set_taxonomy_databases(payload.get('taxonomy_databases', [])))
                 elif self.path == '/api/set-taxonomy-screen':
                     self._json(200, studio.set_taxonomy_screen(
                         payload.get('screen_ref', ''), payload.get('screen_taxa', ''),
@@ -3184,8 +5708,12 @@ def serve(*, port: int = 8765, open_browser: bool = True) -> None:
                     self._json(200, studio.inspect(payload))
                 elif self.path == '/api/assign-candidate-taxonomy':
                     self._json(200, studio.assign_candidate_taxonomy(payload))
+                elif self.path == '/api/accept-sequence-candidate':
+                    self._json(200, studio.accept_selected_sequence(payload))
                 elif self.path == '/api/process-all':
                     self._json(200, studio.process_all(payload))
+                elif self.path == '/api/rebuild-final-cohort-outputs':
+                    self._json(200, studio.rebuild_final_cohort_outputs(payload))
                 elif self.path == '/api/review':
                     self._json(200, studio.save_review(payload))
                 elif self.path == '/api/shutdown':
@@ -3217,7 +5745,7 @@ def serve(*, port: int = 8765, open_browser: bool = True) -> None:
 
     try:
         # Sanger Studio uses browser-native file selection; no GUI toolkit is opened from server handlers.
-        server = ThreadingHTTPServer(('127.0.0.1', int(port)), Handler)
+        server = HTTPServer(('127.0.0.1', int(port)), Handler)
     except OSError as exc:
         raise SystemExit(f'[sanger-studio] Could not bind to 127.0.0.1:{port}: {exc}') from exc
     url = f'http://127.0.0.1:{server.server_port}/'

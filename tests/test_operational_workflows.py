@@ -231,7 +231,9 @@ class OperationalWorkflowTests(unittest.TestCase):
                 )
 
             self.assertEqual(len(seen_commands), 1)
-            self.assertEqual(seen_commands[0][:4], ['vsearch', '--cluster_fast', str(root / 'out' / 'clustering_work' / 'ISO1.derep.fasta'), '--id'])
+            self.assertEqual(seen_commands[0][:2], ['vsearch', '--cluster_fast'])
+            self.assertEqual(Path(seen_commands[0][2]).resolve(), (root / 'out' / 'clustering_work' / 'ISO1.derep.fasta').resolve())
+            self.assertEqual(seen_commands[0][3], '--id')
             self.assertIn('--threads', seen_commands[0])
             self.assertIn('8', seen_commands[0])
             self.assertIn('--strand', seen_commands[0])

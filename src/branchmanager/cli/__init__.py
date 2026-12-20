@@ -65,6 +65,7 @@ from branchmanager.cli_core import (
     _write_rejected_before_assembly,
     cmd_add_external_genomes,
     cmd_add_maldi_identifications,
+    cmd_import_maldi_spectra,
     cmd_annual_report,
     cmd_assistant,
     cmd_assistant_cohort,

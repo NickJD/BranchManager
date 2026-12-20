@@ -585,6 +585,46 @@ def cmd_add_maldi_identifications(args):
     print(f'[maldi-identifications] {imported} identification(s) imported; {rejected} rejected.\n  Report: {report}')
 
 
+def cmd_import_maldi_spectra(args):
+    """Parse Bruker spectra and produce an exact, auditable isolate mapping."""
+    from branchmanager.maldi import (
+        parse_bruker_xml, resolve_analyte_mappings,
+        write_mapping_report, write_peak_report,
+    )
+    from branchmanager.partner_metadata import load_partner_workbook_rows
+
+    database_path = Path(args.db).expanduser().resolve()
+    if not database_path.is_file():
+        raise SystemExit(f'[maldi-spectra] Project database does not exist: {database_path}')
+    workbook_rows = []
+    for metadata_input in args.metadata_workbook:
+        workbook_path = Path(metadata_input).expanduser().resolve()
+        if not workbook_path.is_file():
+            raise SystemExit(f'[maldi-spectra] Partner metadata file does not exist: {workbook_path}')
+        source_rows = load_partner_workbook_rows(workbook_path, sheet_name=args.sheet)
+        for workbook_row in source_rows:
+            workbook_row.setdefault('project_metadata', {})['partner_workbook_source'] = str(workbook_path)
+        workbook_rows.extend(source_rows)
+
+    output_dir = Path(args.out).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    db = Database(str(database_path))
+    parsed_runs = [parse_bruker_xml(path) for path in args.xml]
+    analytes = [analyte for run in parsed_runs for analyte in run['analytes']]
+    mappings = resolve_analyte_mappings(analytes, workbook_rows, db)
+    mapping_path = write_mapping_report(output_dir / 'maldi_mapping_report.tsv', mappings)
+    peaks_path = write_peak_report(output_dir / 'maldi_peaks.tsv', parsed_runs)
+
+    counts = {}
+    for row in mappings:
+        counts[row['mapping_status']] = counts.get(row['mapping_status'], 0) + 1
+    print(
+        f"[maldi-spectra] Parsed {len(parsed_runs)} run(s), {len(analytes)} analyte(s), "
+        f"{sum(row['peak_count'] for row in analytes)} peak(s). "
+        f"Mapping: {counts}.\n  Mapping report: {mapping_path}\n  Peak report: {peaks_path}"
+    )
+    print('[maldi-spectra] No project database records were changed.')
+
 def cmd_import_partner_workbook(args):
     """Import isolate metadata and MALDI observations from a partner XLSM."""
     import fcntl

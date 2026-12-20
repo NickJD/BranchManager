@@ -306,20 +306,45 @@ def _cohort_attach_failed_read_evidence(results: list[dict]) -> tuple[list[dict]
 
 
 def _cohort_discover_review_decisions(root: Path) -> Path | None:
-    """Find completed decisions from a previous cohort version, if available.
+    """Find one unambiguous, populated review-decision source for a new PREPARE.
 
-    A fresh PREPARE must be able to create a new blank review template. In
-    particular, release-level and version-level ``inputs/reviews`` files are not
-    implicit decisions: they may be templates, stale exports, or competing copies.
-    A decisions TSV is used during PREPARE only when the caller explicitly supplies
-    ``--marker-review``. Automatic carry-forward is limited to populated templates
-    from earlier sibling versions, which have clear cohort provenance.
+    A single release-level ``inputs/reviews/cohort_marker_review_decisions*.tsv``
+    is an explicit project review source and takes precedence over a previous
+    version's template. Multiple populated release-level sources are ambiguous
+    and must be resolved by the caller with ``--marker-review``. If there is no
+    populated release-level source, the newest populated sibling-version template
+    is used as the historical carry-forward source.
     """
-    # Cohort outputs are commonly stored under versions/<timestamp>/cohort. Search
-    # sibling versions but never the current output itself; choose the newest prior
-    # populated template. The template's decisions are restored by canonical ID.
+    root = Path(root).expanduser()
+
+    # Locate the nearest release-level review directory. Only the named decisions
+    # files are considered; generic templates and arbitrary TSVs are not imported.
+    for ancestor in (root, *root.parents):
+        review_dir = ancestor / 'inputs' / 'reviews'
+        if not review_dir.is_dir():
+            continue
+        release_candidates = []
+        for source in sorted(review_dir.glob('cohort_marker_review_decisions*.tsv')):
+            if not source.is_file():
+                continue
+            rows = _cohort_read_rows(source)
+            if any(str(row.get('decision') or '').strip() for row in rows):
+                release_candidates.append(source.resolve())
+        if len(release_candidates) > 1:
+            names = ', '.join(str(path) for path in release_candidates)
+            raise SystemExit(
+                '[assistant-cohort] Multiple review-decision TSVs were found in '
+                f'{review_dir}: {names}. Supply --marker-review with the intended file.'
+            )
+        if release_candidates:
+            return release_candidates[0]
+        break
+
+    # Cohort outputs are commonly stored under versions/<timestamp>/cohort.
+    # Search sibling versions but never the current output itself; choose the
+    # newest prior populated template. Decisions are restored by canonical ID.
     versions_dir = next((ancestor for ancestor in (root, *root.parents)
-                       if ancestor.name == 'versions'), None)
+                         if ancestor.name == 'versions'), None)
     if versions_dir is None or not versions_dir.is_dir():
         return None
     current_version = root.parent.name if root.parent.name not in {'cohort', 'assistant'} else ''

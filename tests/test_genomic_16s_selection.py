@@ -132,6 +132,10 @@ with userout.open("w") as out:
     assert assignments[0]["Taxon"].startswith("d__Bacteria")
     assert (outdir / "gtdb16s_hits.tsv").is_file()
     assert (outdir / "run_manifest.json").is_file()
+    dashboard = (outdir / "isolate_selection_dashboard.html").read_text(encoding="utf-8")
+    assert "Candidate comparison" in dashboard
+    assert "selection_rationale" in dashboard
+    assert "minimum_taxonomy_identity_pct" in dashboard
 
 
 def test_vsearch_supplies_fallback_taxonomy_without_gtdbtk(tmp_path: Path):

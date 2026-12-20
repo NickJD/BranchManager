@@ -94,7 +94,11 @@ def import_genome_16s(
         m = meta.get(genome_id, {})
         sid = (m.get("sequence_id") or m.get("isolate_id") or genome_id).strip()
         ds = m.get("dataset") or dataset
-        pid = m.get("partner_id") or partner_id or existing_meta.get(sid, {}).get("partner_id", "") or sid
+        # A canonical isolate ID is not evidence of its partner. Preserve an
+        # explicit partner from the mapping/caller/existing metadata, otherwise
+        # store an explicit unknown marker so later catalogue/MALDI resolution can
+        # supply the partner without triggering a false cross-partner conflict.
+        pid = m.get("partner_id") or partner_id or existing_meta.get(sid, {}).get("partner_id", "") or "UNKNOWN"
         if sid not in known:
             new_by_dataset.setdefault(ds, []).append((sid, ""))
             known.add(sid)

@@ -6,9 +6,34 @@
 <title>BranchManager · Sanger Studio</title>
 <style>
 :root{--ink:#152438;--muted:#63738a;--line:#dce4ee;--paper:#f4f7fb;--card:#fff;--navy:#163554;--blue:#2474c6;--teal:#148777;--amber:#b86b08;--red:#b83a44;--softblue:#e9f3ff;--softteal:#e8f7f3;--softamber:#fff4df;--softred:#ffeded;--shadow:0 8px 28px rgba(24,48,78,.07)}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}button,input,select{font:inherit}button{border:0;border-radius:8px;padding:9px 13px;background:var(--navy);color:white;font-weight:650;cursor:pointer}button:hover{filter:brightness(1.08)}button:disabled{opacity:.5;cursor:wait}.secondary{background:#e7edf5;color:var(--ink)}.blue{background:var(--blue)}.green{background:var(--teal)}.red{background:var(--red)}.quiet{background:transparent;color:var(--blue);padding:5px 7px}.wrap{width:100%;max-width:none;margin:0;padding:22px clamp(14px,1.4vw,30px)}.top{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:16px}.brand{display:flex;gap:14px;align-items:center}.mark{display:grid;place-items:center;width:44px;height:44px;border-radius:13px;background:#dcecff;color:#15558c;font-size:23px}.brand h1{font-size:23px;line-height:1.15;margin:0}.brand p{margin:5px 0 0;color:var(--muted)}.top-actions{display:flex;align-items:center;justify-content:flex-end;gap:9px;min-width:0}.rootbadge{padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:white;color:var(--muted);max-width:48%;overflow-wrap:anywhere}.shutdown{background:#fff0f0;color:#9d2630;border:1px solid #f1c8cb;white-space:nowrap}.shutdown:hover{background:#ffe4e5}.shutdown:disabled{opacity:.6}.shutdown-notice{display:none;margin:12px 0;padding:13px 16px;border:1px solid #e8c1c4;border-radius:10px;background:#fff1f1;color:#8f2630;font-weight:650}.shutdown-notice.show{display:block}.principle{border:1px solid #c8deef;background:linear-gradient(100deg,#edf7ff,#f3fbfa);border-radius:12px;padding:13px 16px;margin:14px 0 18px;display:flex;gap:12px;align-items:flex-start}.principle strong{color:#18486d}.principle p{margin:0;color:#41536a}.grid{display:grid;grid-template-columns:minmax(270px,340px) minmax(0,1fr);gap:17px;align-items:start}main{min-width:0}.sidebar{position:sticky;top:12px;height:calc(100vh - 24px);max-height:calc(100vh - 24px);display:flex;flex-direction:column;overflow:hidden}.sidebar>.cardbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}.sidebar-runbar{flex:0 0 auto;margin-top:10px;padding:10px 0 2px;border-top:1px solid var(--line);background:var(--card)}.samples{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto;overflow-x:hidden;margin-top:12px;border-top:1px solid var(--line)}.sidebar-runbar button{width:100%}.sidebar-runbar .statusline{display:block;margin-top:5px;min-height:17px}.card{background:var(--card);border:1px solid var(--line);border-radius:13px;box-shadow:var(--shadow);min-width:0}.cardhead{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}.cardhead h2,.cardhead h3{font-size:15px;margin:0}.cardhead>.small{min-width:0;max-width:48%;text-align:right;overflow-wrap:anywhere;word-break:break-word}.resulttitle{min-width:0;flex-wrap:wrap}.cardbody{padding:15px 16px;min-width:0}.mapline{display:flex;gap:8px}.mapline input{min-width:0;flex:1}.textinput,input[type=text],input[type=number],select,textarea{border:1px solid #cbd6e3;border-radius:8px;padding:9px 10px;color:var(--ink);background:white}input[type=number]{width:100%}.small{font-size:12px;color:var(--muted)}.sidebar>.cardbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;}.sample{padding:10px 9px;display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #edf1f6;cursor:pointer}.sample:hover,.sample.active{background:#edf5ff}.sampleid{font-weight:700}.samplemeta{font-size:11px;color:var(--muted)}.count{border-radius:12px;background:#edf1f6;color:#4d6075;padding:2px 8px;font-size:11px;height:max-content}.section{margin-bottom:16px}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row.between{justify-content:space-between}.muted{color:var(--muted)}.help{font-size:12px;color:var(--muted);margin:5px 0 0}.settings{display:grid;grid-template-columns:repeat(4,minmax(110px,1fr));gap:11px}.setting label{display:block;font-size:12px;font-weight:650;color:#495b71;margin-bottom:5px}.setting .explain{font-size:10px;color:var(--muted);margin-top:3px}.readscroll{max-width:100%;overflow:auto}.reads{width:100%;min-width:800px;border-collapse:collapse;font-size:12px}.reads th,.reads td{text-align:left;padding:8px 7px;border-bottom:1px solid #e9eef4;vertical-align:middle}.reads th{font-size:11px;color:var(--muted);font-weight:650}.reads input{width:100%;min-width:100px;padding:7px}.reads select{padding:7px}.runbar{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}.statusline{min-height:22px;color:var(--muted)}.batchbox{margin-top:12px;padding:10px;border:1px solid #dce7f2;border-radius:9px;background:#f8fbff}.batchbox .statusline{overflow-wrap:anywhere}.results{margin-top:18px}.resulttitle{display:flex;align-items:center;justify-content:space-between;gap:10px}.pill{padding:5px 9px;border-radius:20px;font-size:11px;font-weight:750}.pill.pass{background:var(--softteal);color:#087663}.pill.warn{background:var(--softamber);color:#9b5b00}.pill.fail{background:var(--softred);color:#a42c36}.pill.neutral{background:#edf1f5;color:#56667b}.metrics{display:grid;grid-template-columns:repeat(5,minmax(100px,1fr));gap:9px;margin:13px 0}.metric{background:#f7f9fc;border:1px solid #e6ebf2;border-radius:9px;padding:10px}.metric label{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.04em}.metric b{font-size:17px}.why{padding:11px 13px;border-radius:9px;background:#f3f6fa;margin:10px 0;overflow-wrap:anywhere}.images{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:11px}.images figure{margin:0;padding:8px;border:1px solid var(--line);border-radius:9px;background:#fff}.images img{width:100%;height:auto;display:block}.images figcaption{font-size:11px;color:var(--muted);padding:5px}.links{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}.links a{color:#145e9d;text-decoration:none;border:1px solid #d5e3f0;border-radius:7px;background:#f6faff;padding:6px 9px;font-size:12px}.reviewbox{margin-top:14px;padding:13px;border:1px solid #efd397;background:#fff9eb;border-radius:10px}.reviewbox textarea{width:100%;min-height:65px;margin-top:8px}.reviewbox input{max-width:230px}.reviewbox .row{margin-top:9px}.hidden{display:none!important}.modal{position:fixed;inset:0;background:rgba(18,34,55,.45);display:grid;place-items:center;padding:18px;z-index:5}.modalbox{background:white;border-radius:14px;width:min(780px,100%);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 70px #10253d44}.modalbody{padding:14px;overflow:auto}.browseritem{display:flex;align-items:center;gap:8px;padding:8px;border-bottom:1px solid #edf1f5}.browseritem span{flex:1;overflow-wrap:anywhere}.browseritem button{padding:6px 9px;font-size:12px}.footer{margin:18px 0 0;text-align:center;color:var(--muted);font-size:11px}.error{color:var(--red);white-space:pre-wrap}.spinner{width:15px;height:15px;border:2px solid #d3e5f6;border-top-color:#2474c6;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle}@keyframes spin{to{transform:rotate(360deg)}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}button,input,select{font:inherit}button{border:0;border-radius:8px;padding:9px 13px;background:var(--navy);color:white;font-weight:650;cursor:pointer}button:hover{filter:brightness(1.08)}button:disabled{opacity:.5;cursor:wait}.secondary{background:#e7edf5;color:var(--ink)}.blue{background:var(--blue)}.green{background:var(--teal)}.red{background:var(--red)}.quiet{background:transparent;color:var(--blue);padding:5px 7px}.wrap{width:100%;max-width:none;margin:0;padding:22px clamp(14px,1.4vw,30px)}.top{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:16px}.brand{display:flex;gap:14px;align-items:center}.mark{display:grid;place-items:center;width:44px;height:44px;border-radius:13px;background:#dcecff;color:#15558c;font-size:23px}.brand h1{font-size:23px;line-height:1.15;margin:0}.brand p{margin:5px 0 0;color:var(--muted)}.top-actions{display:flex;align-items:center;justify-content:flex-end;gap:9px;min-width:0}.rootbadge{padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:white;color:var(--muted);max-width:48%;overflow-wrap:anywhere}.shutdown{background:#fff0f0;color:#9d2630;border:1px solid #f1c8cb;white-space:nowrap}.shutdown:hover{background:#ffe4e5}.shutdown:disabled{opacity:.6}.shutdown-notice{display:none;margin:12px 0;padding:13px 16px;border:1px solid #e8c1c4;border-radius:10px;background:#fff1f1;color:#8f2630;font-weight:650}.shutdown-notice.show{display:block}.principle{border:1px solid #c8deef;background:linear-gradient(100deg,#edf7ff,#f3fbfa);border-radius:12px;padding:13px 16px;margin:14px 0 18px;display:flex;gap:12px;align-items:flex-start}.principle strong{color:#18486d}.principle p{margin:0;color:#41536a}.grid{display:grid;grid-template-columns:minmax(270px,340px) minmax(0,1fr);gap:17px;align-items:start}main{min-width:0}.sidebar{position:sticky;top:12px;height:calc(100vh - 24px);max-height:calc(100vh - 24px);display:flex;flex-direction:column;overflow:hidden}.sidebar>.cardbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}.sidebar-runbar{flex:0 0 auto;margin-top:10px;padding:10px 0 2px;border-top:1px solid var(--line);background:var(--card)}.sample-filter-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:7px;margin-top:10px;flex:0 0 auto}.sample-filter-row input,.sample-filter-row select{width:100%;min-width:0;padding:8px 7px;font-size:11px}.sample-list-summary{flex:0 0 auto;min-height:17px;margin-top:5px}.samples{flex:1 1 180px;min-height:150px;max-height:none;overflow-y:auto;overflow-x:hidden;margin-top:7px;border-top:1px solid var(--line)}.sidebar-runbar button{width:100%}.sidebar-runbar .statusline{display:block;margin-top:5px;min-height:17px}.card{background:var(--card);border:1px solid var(--line);border-radius:13px;box-shadow:var(--shadow);min-width:0}.cardhead{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}.cardhead h2,.cardhead h3{font-size:15px;margin:0}.cardhead>.small{min-width:0;max-width:48%;text-align:right;overflow-wrap:anywhere;word-break:break-word}.resulttitle{min-width:0;flex-wrap:wrap}.cardbody{padding:15px 16px;min-width:0}.mapline{display:flex;gap:8px}.mapline input{min-width:0;flex:1}.textinput,input[type=text],input[type=number],select,textarea{border:1px solid #cbd6e3;border-radius:8px;padding:9px 10px;color:var(--ink);background:white}input[type=number]{width:100%}.small{font-size:12px;color:var(--muted)}.sidebar>.cardbody{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;}.sample{padding:10px 9px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #edf1f6;cursor:pointer}.sample-main{min-width:0;flex:1}.sample-status{flex:0 0 auto;max-width:145px;white-space:normal;text-align:center}.sample:hover,.sample.active{background:#edf5ff}.sampleid{font-weight:700}.samplemeta{font-size:11px;color:var(--muted)}.count{border-radius:12px;background:#edf1f6;color:#4d6075;padding:2px 8px;font-size:11px;height:max-content}.section{margin-bottom:16px}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row.between{justify-content:space-between}.muted{color:var(--muted)}.help{font-size:12px;color:var(--muted);margin:5px 0 0}.settings{display:grid;grid-template-columns:repeat(4,minmax(110px,1fr));gap:11px}.setting label{display:block;font-size:12px;font-weight:650;color:#495b71;margin-bottom:5px}.setting .explain{font-size:10px;color:var(--muted);margin-top:3px}.readscroll{max-width:100%;overflow:auto}.reads{width:100%;min-width:800px;border-collapse:collapse;font-size:12px}.reads th,.reads td{text-align:left;padding:8px 7px;border-bottom:1px solid #e9eef4;vertical-align:middle}.reads th{font-size:11px;color:var(--muted);font-weight:650}.reads input{width:100%;min-width:100px;padding:7px}.reads select{padding:7px}.runbar{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}.statusline{min-height:22px;color:var(--muted)}.batchbox{margin-top:12px;padding:10px;border:1px solid #dce7f2;border-radius:9px;background:#f8fbff}.batchbox .statusline{overflow-wrap:anywhere}.results{margin-top:18px}.resulttitle{display:flex;align-items:center;justify-content:space-between;gap:10px}.pill{padding:5px 9px;border-radius:20px;font-size:11px;font-weight:750}.pill.pass{background:var(--softteal);color:#087663}.pill.warn{background:var(--softamber);color:#9b5b00}.pill.fail{background:var(--softred);color:#a42c36}.pill.neutral{background:#edf1f5;color:#56667b}.metrics{display:grid;grid-template-columns:repeat(5,minmax(100px,1fr));gap:9px;margin:13px 0}.metric{background:#f7f9fc;border:1px solid #e6ebf2;border-radius:9px;padding:10px}.metric label{display:block;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.04em}.metric b{font-size:17px}.why{padding:11px 13px;border-radius:9px;background:#f3f6fa;margin:10px 0;overflow-wrap:anywhere}.images{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:11px}.images figure{margin:0;padding:8px;border:1px solid var(--line);border-radius:9px;background:#fff}.images img{width:100%;height:auto;display:block}.images figcaption{font-size:11px;color:var(--muted);padding:5px}.links{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}.links a{color:#145e9d;text-decoration:none;border:1px solid #d5e3f0;border-radius:7px;background:#f6faff;padding:6px 9px;font-size:12px}.reviewbox{margin-top:14px;padding:13px;border:1px solid #efd397;background:#fff9eb;border-radius:10px}.reviewbox textarea{width:100%;min-height:65px;margin-top:8px}.reviewbox input{max-width:230px}.reviewbox .row{margin-top:9px}.hidden{display:none!important}.modal{position:fixed;inset:0;background:rgba(18,34,55,.45);display:grid;place-items:center;padding:18px;z-index:5}.modalbox{background:white;border-radius:14px;width:min(780px,100%);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 70px #10253d44}.modalbody{padding:14px;overflow:auto}.browseritem{display:flex;align-items:center;gap:8px;padding:8px;border-bottom:1px solid #edf1f5}.browseritem span{flex:1;overflow-wrap:anywhere}.browseritem button{padding:6px 9px;font-size:12px}.footer{margin:18px 0 0;text-align:center;color:var(--muted);font-size:11px}.error{color:var(--red);white-space:pre-wrap}.spinner{width:15px;height:15px;border:2px solid #d3e5f6;border-top-color:#2474c6;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle}@keyframes spin{to{transform:rotate(360deg)}}
 @media(max-width:900px){.top-actions{max-width:100%;width:100%;justify-content:space-between}.grid{grid-template-columns:1fr}.sidebar{position:static;height:auto;max-height:none;overflow:visible}.sidebar>.cardbody{display:block;flex:none}.samples{max-height:45vh;min-height:160px;flex:0 1 auto}.settings{grid-template-columns:repeat(2,minmax(110px,1fr))}.metrics{grid-template-columns:repeat(3,minmax(90px,1fr))}.rootbadge{max-width:55%}}
 @media(max-width:560px){.wrap{padding:12px}.top{align-items:flex-start;flex-direction:column}.top-actions{align-items:stretch;flex-direction:column}.rootbadge{max-width:100%}.rootbadge{max-width:100%}.settings{grid-template-columns:repeat(2,minmax(90px,1fr))}.metrics{grid-template-columns:repeat(2,minmax(90px,1fr))}.images{grid-template-columns:1fr}.reads{min-width:680px}.readscroll{overflow:auto}}
+[data-theme="dark"]{color-scheme:dark;--ink:#e5edf7;--muted:#a5b4c8;--line:#34445a;--paper:#111923;--card:#1b2735;--navy:#315b82;--blue:#4c9be8;--teal:#36b39b;--amber:#e5a743;--red:#e36b75;--softblue:#20364c;--softteal:#1b3b37;--softamber:#44351f;--softred:#48282c;--shadow:0 8px 28px rgba(0,0,0,.22)}
+[data-theme="dark"] .mark{background:#263c53;color:#a9d3ff}
+[data-theme="dark"] .rootbadge,[data-theme="dark"] .textinput,[data-theme="dark"] input[type=text],[data-theme="dark"] input[type=number],[data-theme="dark"] select,[data-theme="dark"] textarea,[data-theme="dark"] .modalbox{background:#202d3c;color:var(--ink);border-color:var(--line)}
+[data-theme="dark"] .secondary,[data-theme="dark"] .count{background:#2c3a4a;color:var(--ink)}
+[data-theme="dark"] .shutdown{background:#462a30;color:#ffc4c8;border-color:#74404a}
+[data-theme="dark"] .shutdown-notice{background:#462a30;color:#ffc4c8;border-color:#74404a}
+[data-theme="dark"] .principle{background:linear-gradient(100deg,#1b3042,#1b3836);border-color:#35556b}
+[data-theme="dark"] .principle strong,[data-theme="dark"] .principle p{color:#c5d9ec}
+[data-theme="dark"] .sample-filter-row input,[data-theme="dark"] .sample-filter-row select{background:#202d3c;color:var(--ink);border-color:var(--line)}[data-theme="dark"] .sample-list-summary{color:var(--muted)}[data-theme="dark"] .sample{border-color:#2a394a}
+[data-theme="dark"] .sample:hover,[data-theme="dark"] .sample.active{background:#263a50}
+[data-theme="dark"] .reads th,[data-theme="dark"] .reads td{border-color:#344255}
+[data-theme="dark"] .batchbox,[data-theme="dark"] .metric,[data-theme="dark"] .why,[data-theme="dark"] .trace-controls,[data-theme="dark"] .trace-review-grid{background:#202d3c;border-color:#34445a}
+[data-theme="dark"] .images figure,[data-theme="dark"] .trace-read-card,[data-theme="dark"] .read-taxonomy-card{background:#202d3c;border-color:#34445a}
+[data-theme="dark"] .trace-svg{background:#17212d;border-color:#3a4b60}
+[data-theme="dark"] .trace-controls select{background:#202d3c;color:var(--ink);border-color:#465a70}
+[data-theme="dark"] .links a{background:#20364c;color:#a9d3ff;border-color:#35536f}
+[data-theme="dark"] .reviewbox{background:#382f20;border-color:#66512d}
+[data-theme="dark"] .reviewtable thead th{background:#202d3c}
+[data-theme="dark"] .retained-selection,[data-theme="dark"] .selection-bridge,[data-theme="dark"] .candidate-taxonomy-result,[data-theme="dark"] .trace-hover-readout{background:#20364c;color:#c6d9ee;border-color:#3b5875}
+[data-theme="dark"] .candidate-kind,[data-theme="dark"] .candidate-component-count,[data-theme="dark"] .candidate-read-chip{background:#2b3b4d;color:#d3e2f2;border-color:#46576a}
+[data-theme="dark"] .trace-no-data{background:#40351f;color:#f0cc83}
+[data-theme="dark"] code{color:#d4e3f5}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #f0a53a;outline-offset:2px}
+[data-theme="dark"] .trace-svg text,[data-theme="dark"] .trace-overlay-svg text{fill:#e5edf7!important}
+[data-theme="dark"] .trace-svg .grid,[data-theme="dark"] .trace-overlay-svg .grid{stroke:#52657b!important}
 .reads td:first-child{max-width:340px;overflow-wrap:anywhere}.reads td .small{overflow-wrap:anywhere;word-break:break-word}.reviewtablewrap{max-height:68vh;overflow:auto;position:relative;overscroll-behavior:contain;border:1px solid var(--line);border-radius:9px}.reviewtable{min-width:1660px;border-collapse:separate;border-spacing:0}.reviewtable thead th{position:sticky;top:0;z-index:4;background:#f7f9fc;box-shadow:0 1px 0 var(--line)}.reviewtable td{vertical-align:top}.reviewtable td:nth-child(1){min-width:115px;font-weight:700}.reviewtable td:nth-child(4){min-width:210px;white-space:normal;overflow-wrap:anywhere}.reviewtable td:nth-child(5){min-width:300px;white-space:normal;overflow-wrap:anywhere}.reviewtable td:nth-child(6){min-width:220px;white-space:normal;overflow-wrap:anywhere}.reviewReadEvidence{margin-top:5px;color:var(--muted);font-size:11px;line-height:1.35;overflow-wrap:anywhere}.reviewtable select{min-width:170px}.reviewtable input{min-width:180px}.review-override-hint{margin-top:4px;color:#8b5708;font-weight:650}.retained-selection{border:1px solid #9bd6c6;background:#eefaf6;color:#155f50;border-radius:7px;padding:7px 8px;font-size:12px;line-height:1.35}.retained-selection strong{display:block;font-size:10px;letter-spacing:.04em;margin-bottom:3px}.fallback-inactive{margin-top:5px;opacity:.8}.reviewtable tr.qcfail{background:#fffafa}.reviewtable tr.warning{background:#fffdf8}.qualityreads{min-width:1180px}.qualityreads thead tr:first-child th{text-align:center;background:#f7f9fc}.qualityreads thead tr:nth-child(2) th{border-top:0}
 .taxonomy-settings{margin-top:15px;padding:12px;border:1px solid #d9e4ef;border-radius:9px;background:#f8fbff}.taxonomy-settings h3{font-size:13px;margin:0 0 7px}.taxonomy-path{display:flex;gap:8px;align-items:center;margin-top:7px}.taxonomy-path input{min-width:0;flex:1;width:100%;font-size:12px}.taxonomy-status{margin-top:6px;overflow-wrap:anywhere}.taxonomy-results{margin-top:15px;padding:13px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}.taxonomy-results h3{margin:0 0 8px;font-size:14px}.taxonomy-results h4{font-size:12px;margin:13px 0 6px}.taxonomy-summary{min-width:1050px}.taxonomy-hits{min-width:1250px}.taxonomy-results .readscroll{margin-top:6px}.taxon-nearbest{display:inline-block;padding:2px 6px;border-radius:12px;background:#e6f5ef;color:#087663;font-size:10px;font-weight:750}.taxon-qualified{display:inline-block;padding:2px 6px;border-radius:12px;background:#eaf2ff;color:#245f9a;font-size:10px;font-weight:750}.taxon-muted{color:var(--muted);font-size:11px}
 
@@ -41,6 +66,73 @@
 .trace-count-summary{font-size:10px;color:var(--muted);margin:4px 1px 9px}
 .trace-controls{grid-column:1/-1;display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 12px;margin:8px 0 2px;background:#f5f8fc;border:1px solid var(--line);border-radius:8px;font-size:11px}.trace-controls label{display:flex;align-items:center;gap:7px;font-weight:700}.trace-controls select{border:1px solid #cbd5e1;border-radius:6px;padding:6px 9px;background:#fff;color:var(--ink)}.trace-control-note{color:var(--muted);font-size:10px}.trace-overlay-card{grid-column:1/-1}.trace-overlay-svg{height:340px}.trace-overlay-toggle input{accent-color:#2474c6}.trace-review-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:12px;margin-top:10px;align-items:stretch}.trace-read-card{border:1px solid var(--line);border-radius:9px;padding:12px;min-width:0;background:#fff}.trace-read-card h4{margin:0 0 6px;font-size:12px}.trace-read-card .trace-meta{font-size:10px;color:var(--muted);margin-bottom:8px;line-height:1.45}.trace-svg{width:100%;height:250px;display:block;background:#fbfcfe;border:1px solid #e6ebf2;border-radius:6px}.trace-note{font-size:11px;color:var(--muted);margin:7px 0}.trace-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;margin:7px 0}.trace-legend span{font-weight:700}.trace-no-data{padding:18px;background:#fff8e8;color:#875600;border-radius:6px;font-size:11px}.trace-review-grid>.trace-no-data{grid-column:1/-1}.trace-review-grid:has(>.trace-read-card:only-of-type){grid-template-columns:minmax(0,1fr)}
 .candidate-kind{display:inline-block;align-self:flex-start;padding:3px 7px;border-radius:5px;background:#edf3fa;color:#345a7d;font-size:9px;font-weight:800;letter-spacing:.04em}.candidate-card[hidden]{display:none!important}.candidate-component-count{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:10px;background:#f1f5f9;color:#475569;font-size:10px;font-weight:700}.candidate-read-chip{display:inline-block;margin:2px 3px 2px 0;padding:2px 6px;border:1px solid #d8e2ec;border-radius:5px;background:#f8fafc;color:#334155;font-size:10px}.selection-bridge{margin:8px 0 10px;padding:9px 12px;border:1px solid #cfe0f1;border-radius:8px;background:#f4f8fd;color:#284b70;font-size:11px;line-height:1.5;overflow-wrap:anywhere}.candidate-taxonomy-result{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#f8fbff;font-size:12px}.candidate-taxonomy-result:empty{display:none}.candidate-taxonomy-result h4{margin:0 0 7px}.candidate-taxonomy-result p{margin:5px 0}.read-taxonomy-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:8px;margin:8px 0 14px}.read-taxonomy-card{border:1px solid var(--line);border-radius:8px;background:#fff;min-width:0}.read-taxonomy-card summary{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px;cursor:pointer}.read-taxonomy-card summary span:nth-child(2){flex:1;min-width:180px;overflow-wrap:anywhere}.taxon-status{font-size:10px;color:var(--muted);font-weight:700}.read-taxonomy-detail{padding:0 10px 10px;font-size:11px}.trace-hover-readout{margin-top:7px;padding:8px 10px;border-radius:7px;background:#f1f6fc;border:1px solid #cbdced;font:11px/1.5 ui-monospace,monospace;min-height:36px;overflow-wrap:anywhere}.trace-svg{cursor:crosshair}#primerReadSelectionPanel input[type=checkbox]{width:17px;height:17px;accent-color:#2474c6;cursor:pointer}
+
+/* Dark-mode coverage for the later assembly-centred review components.
+   Keep this block last: these components were added after the original theme rules
+   and contain fixed light colours that otherwise override the selected theme. */
+[data-theme="dark"] .review-hero{background:linear-gradient(110deg,#1b3042,#1b3836);border-color:#35556b;color:var(--ink)}
+[data-theme="dark"] .review-hero .eyebrow{color:#a9c2dc}
+[data-theme="dark"] .review-metrics>div,
+[data-theme="dark"] .review-panel,
+[data-theme="dark"] .sequence-scroll,
+[data-theme="dark"] .candidate-card,
+[data-theme="dark"] .diagnostics,
+[data-theme="dark"] .alignment-scroll,
+[data-theme="dark"] .trace-read-selector,
+[data-theme="dark"] .taxonomy-settings,
+[data-theme="dark"] .taxonomy-results,
+[data-theme="dark"] .read-taxonomy-card{background:var(--card);color:var(--ink);border-color:var(--line)}
+[data-theme="dark"] .review-panel{box-shadow:0 4px 16px rgba(0,0,0,.18)}
+[data-theme="dark"] .review-panel .panel-heading p,
+[data-theme="dark"] .review-note,
+[data-theme="dark"] .candidate-card p,
+[data-theme="dark"] .candidate-meta,
+[data-theme="dark"] .selection-footer span,
+[data-theme="dark"] .reviewReadEvidence,
+[data-theme="dark"] .reviewtable .small{color:var(--muted)}
+[data-theme="dark"] .sequence-toolbar{border-color:var(--line);color:#b7c7d9}
+[data-theme="dark"] .sequence-inspector{background:#202d3c;color:#c5d9ec}
+[data-theme="dark"] .sequence-scroll{background:#152131}
+[data-theme="dark"] .candidate-card .candidate-select{background:#263d56;color:#c6d9ee;border-color:#42617f}
+[data-theme="dark"] .candidate-card.chosen{background:#20364c;border-color:#4c9be8}
+[data-theme="dark"] .candidate-card.viewer-active:not(.chosen){background:#202d3c;border-color:#54718e}
+[data-theme="dark"] .candidate-override{background:#3d3322;border-color:#66512d}
+[data-theme="dark"] .override-warning{background:#44351f;color:#f0cc83}
+[data-theme="dark"] .diagnostics summary{background:#202d3c;color:#d6e3f1}
+[data-theme="dark"] .diagnostics[open] summary{border-color:var(--line)}
+[data-theme="dark"] .reviewtable thead th,
+[data-theme="dark"] .qualityreads thead tr:first-child th,
+[data-theme="dark"] .qualityreads thead tr:nth-child(2) th{background:#202d3c;color:var(--ink);border-color:var(--line)}
+[data-theme="dark"] .reviewtable tr.qcfail{background:#38272d}
+[data-theme="dark"] .reviewtable tr.warning{background:#383020}
+[data-theme="dark"] .reviewtable td{border-color:var(--line)}
+[data-theme="dark"] .review-override-hint{color:#f0c879}
+[data-theme="dark"] .alignment-grid .aln-label,
+[data-theme="dark"] .alignment-grid .aln-ruler{background:#202d3c;color:#c5d2e0;border-color:#34445a}
+[data-theme="dark"] .alignment-grid .aln-cell{border-color:#34445a;color:#dce7f3}
+[data-theme="dark"] .alignment-grid .aln-consensus{background:#26384b}
+[data-theme="dark"] .alignment-grid .aln-gap{background:#202d3c;color:#a5b4c8}
+[data-theme="dark"] .alignment-grid .aln-cell.diff{background:#48282c;color:#ffc4c8}
+[data-theme="dark"] .alignment-grid .aln-cell.ambig{background:#44351f;color:#f0cc83}
+[data-theme="dark"] .alignment-grid .aln-cell.selected{outline-color:#4c9be8}
+[data-theme="dark"] .trace-read-selector{background:#202d3c;color:var(--ink)}
+[data-theme="dark"] .trace-read-selector summary{color:var(--ink)}
+[data-theme="dark"] .trace-read-card{background:#202d3c;color:var(--ink);border-color:var(--line)}
+[data-theme="dark"] .trace-svg{background:#17212d;border-color:#3a4b60}
+[data-theme="dark"] .trace-note,
+[data-theme="dark"] .trace-control-note{color:var(--muted)}
+[data-theme="dark"] .trace-no-data{background:#40351f;color:#f0cc83}
+[data-theme="dark"] .trace-hover-readout{background:#20364c;color:#c6d9ee;border-color:#3b5875}
+[data-theme="dark"] .taxonomy-results h3,
+[data-theme="dark"] .taxonomy-results h4,
+[data-theme="dark"] .taxonomy-settings h3{color:var(--ink)}
+[data-theme="dark"] .taxon-nearbest{background:#1b3b37;color:#8ee0cb}
+[data-theme="dark"] .taxon-qualified{background:#20364c;color:#a9d3ff}
+[data-theme="dark"] .alignment-legend .aln-match{background:#1b3b37;color:#8ee0cb}
+[data-theme="dark"] .alignment-legend .aln-gap{background:#2b3542;color:#bdc9d7}
+[data-theme="dark"] .alignment-legend .aln-diff{background:#48282c;color:#ffc4c8}
+[data-theme="dark"] .alignment-legend .aln-ambig{background:#44351f;color:#f0cc83}
+
 </style>
 </head>
 <body>
@@ -49,6 +141,7 @@
     <div class="brand"><div class="mark">⌁</div><div><h1>Sanger Studio</h1><p>Inspect chromatograms, primer mapping, trimming, overlap assembly and QC decisions.</p></div></div>
     <div class="top-actions">
       <div class="rootbadge" id="outputBadge">Connecting…</div>
+      <button class="secondary" id="themeToggle" type="button" aria-pressed="false" title="Switch color theme">Dark mode</button>
       <button class="shutdown" id="shutdownBtn" type="button" title="Stop the local Sanger Studio server">Shut down Studio</button>
     </div>
   </header>
@@ -62,19 +155,21 @@
           <button class="blue" id="chooseInputFolderBtn" type="button">Choose input folder</button>
           <button class="secondary" id="chooseReadsBtn" type="button">Select AB1/ABI files</button>
           <button class="secondary" id="uploadZipBtn" type="button">Upload AB1 ZIP</button>
+          <button class="secondary" id="choosePrimerWorkbookBtn" type="button">Load primer Excel</button>
           <input id="ab1ZipInput" type="file" accept=".zip,application/zip" hidden>
         <input id="browserReadsInput" type="file" accept=".ab1,.abi" multiple hidden>
         <input id="browserFolderInput" type="file" webkitdirectory directory multiple hidden>
         <input id="browserMapInput" type="file" accept=".tsv,.csv,.txt" hidden>
+        <input id="browserPrimerWorkbookInput" type="file" accept=".xlsx,.xlsm" hidden>
         <input id="browserReviewInput" type="file" accept=".tsv,.csv,.txt" hidden>
         <input id="browserTaxRefInput" type="file" accept=".fasta,.fa,.fna,.fas,.gz" hidden>
         <input id="browserTaxTableInput" type="file" accept=".tsv,.csv,.txt,.gz" hidden>
         </div>
-        <p class="help">Choose a directory containing AB1/ABI chromatograms (including nested folders), an Assistant cohort, sample maps, individual chromatograms, or a ZIP containing AB1/ABI files. ZIP uploads are extracted locally by Studio; raw chromatograms are grouped by inferred sample ID. Check every inferred primer and direction before assembly. Assistant taxonomy is optional. Studio automatically detects Assistant cohort outputs, standalone sample maps, or raw AB1/ABI chromatograms.</p>
+        <p class="help">Choose the AB1/ABI directory first, then load the partner primer-mapping Excel workbook. Studio matches workbook filenames to chromatograms, checks primer direction, and flags unmatched files. You can also load an Assistant cohort (Assistant cohort mode), standalone sample map, individual chromatograms, or an AB1 ZIP. Studio automatically detects Assistant cohort outputs, standalone sample maps, or raw AB1/ABI chromatograms.</p>
         <div id="mapStatus" class="small" style="margin-top:10px">No input loaded yet. Choose a folder, sample map or chromatogram files.</div>
         <div class="batchbox" style="margin-top:8px">
           <div class="row between"><strong>Taxonomy evidence</strong><span id="onboardingTaxonomyStatus" class="small">Not screened</span></div>
-          <div id="onboardingTaxonomyDetails" class="small" style="margin-top:5px">Pre-screened assignments load automatically when a matching Assistant cohort is detected. Otherwise taxonomy starts as NOT_SCREENED; fresh VSEARCH is optional.</div>
+          <div id="onboardingTaxonomyDetails" class="small" style="margin-top:5px">Pre-screened assignments load automatically when a matching Assistant cohort is detected. Otherwise taxonomy starts as NOT_SCREENED; optional read-level screening uses the core BranchManager classifier.</div>
         </div>
         <details style="margin-top:9px">
           <summary class="small" style="cursor:pointer">Alternative: load a standalone sample map</summary>
@@ -86,8 +181,18 @@
           <div class="row between"><strong>Output directory</strong><button class="secondary" id="chooseOutputBtn">Choose folder</button></div>
           <div id="outputPath" class="small" style="margin-top:5px;overflow-wrap:anywhere"></div>
         </div>
-        <div class="batchbox"><button id="processAllBtn" class="blue" style="width:100%">Process and download all</button><div id="batchStatus" class="statusline small" style="margin-top:7px">Runs the loaded map through Paper Trail and bundles all results for download.</div></div>
-        <input id="sampleSearch" type="text" placeholder="Filter isolate IDs…" style="width:100%;margin-top:10px">
+        <div class="batchbox"><button id="processAllBtn" class="blue" style="width:100%">Process All Isolates</button><div id="batchStatus" class="statusline small" style="margin-top:7px">Runs Sanger QC and assembly, then classifies each final consensus against every selected database using the core BranchManager classifier. Produces a separate assignment and candidate-hit report for each database, combined reports, and the multi-FASTA.</div><button id="rebuildFinalCohortBtn" class="secondary" style="width:100%;margin-top:9px" disabled>Rebuild Final Cohort Outputs</button><div id="rebuildFinalCohortStatus" class="statusline small" style="margin-top:6px">After reviewing candidates, accept usable partial sequences and rebuild the combined cohort exports here.</div></div>
+        <div class="sample-filter-row">
+          <input id="sampleSearch" type="text" placeholder="Filter isolate IDs…" aria-label="Filter isolate IDs">
+          <select id="sampleStatusFilter" aria-label="Filter isolates by batch QC status" disabled>
+            <option value="all">All isolate statuses</option>
+            <option value="review">Needs review</option>
+            <option value="FAIL_QC">FAIL_QC</option>
+            <option value="PASS_WITH_WARNINGS">PASS_WITH_WARNINGS</option>
+            <option value="PASS_HIGH_CONFIDENCE">PASS_HIGH_CONFIDENCE</option>
+          </select>
+        </div>
+        <div id="sampleListSummary" class="sample-list-summary small" aria-live="polite"></div>
         <div id="samples" class="samples"></div>
         <div class="sidebar-runbar"><button class="blue" id="runBtnSidebar" disabled>Inspect and assemble this isolate</button><span id="sidebarRunStatus" class="statusline small" role="status" aria-live="polite">Select an isolate to inspect it.</span></div>
       </div>
@@ -114,24 +219,24 @@
               <textarea id="customPrimerSequences" rows="4" style="width:100%;font-family:ui-monospace,monospace" placeholder="ITS1F2&#9;GAAGGTGAAGTCGTAACAAGG"></textarea>
             </details>
             <div class="taxonomy-settings">
-              <div class="row between"><h3>Pre-screened taxonomy evidence</h3><span class="small" id="sampleTaxonomyStatus">Automatic when available</span></div>
-              <p class="help">When an Assistant cohort structure is detected, the normalised read maps and matching Paper Trail taxonomy/hit files are loaded together. Standalone users do not need Assistant cohort mode: their taxonomy starts as <code>NOT_SCREENED</code> and can optionally be generated with VSEARCH below.</p>
-            </div>
-            <div class="taxonomy-settings">
-              <div class="row between"><h3>Optional: re-run taxonomy screening</h3><span class="small" id="taxScreenStatus">Off by default</span></div>
-              <label class="small" style="display:flex;align-items:center;gap:8px;margin:7px 0">
-                <input id="rerunTaxonomyCheck" type="checkbox" style="width:auto">
-                Re-run VSEARCH using the reads trimmed with the QC settings above
-              </label>
-              <p class="help">Leave unchecked to display pre-screened onboarding assignments. When checked, clicking Inspect and assemble this isolate runs a new VSEARCH search against the selected reference using the current trimmed reads. Studio displays a live running message and confirms completion (including zero-hit runs).</p>
-              <details style="margin-top:8px">
-                <summary class="small" style="cursor:pointer">Optional VSEARCH reference settings</summary>
+              <div class="row between"><h3>Taxonomic databases</h3><span class="small" id="taxScreenStatus">GTDB is the default primary database</span></div>
+              <p class="help">Sanger Studio delegates taxonomic assignment to the core BranchManager classifier. Select one or more databases; the primary database supplies the main taxonomy column, and each selected database gets separate assignment and candidate-hit reports. Project-configured alternatives are loaded automatically when available. Sanger-specific chromatogram QC, read selection, trimming and assembly are unchanged.</p>
+              <div id="taxonomyDatabaseList" class="batchbox small" style="margin:8px 0">Loading configured databases…</div>
+              <details style="margin-top:8px" open>
+                <summary class="small" style="cursor:pointer">Add or update a database</summary>
+                <label class="small" for="taxonomyDatabaseName" style="display:block;margin-top:8px">Database name</label>
+                <input id="taxonomyDatabaseName" type="text" placeholder="e.g. GTDB_r232, SILVA_144, NCBI_16S">
                 <label class="small" for="screenRefPath" style="display:block;margin-top:8px">Reference FASTA</label>
-                <div class="taxonomy-path"><input id="screenRefPath" type="text" placeholder="GTDB / SILVA / other reference FASTA"><button class="secondary" id="chooseTaxonomyRefBtn" type="button">Choose FASTA</button></div>
-                <label class="small" for="screenTaxaPath" style="display:block;margin-top:8px">Taxonomy mapping table (optional; leave blank to use FASTA headers)</label>
-                <div class="taxonomy-path"><input id="screenTaxaPath" type="text" placeholder="Optional reference ID → taxonomy TSV/CSV"><button class="secondary" id="chooseTaxonomyTableBtn" type="button">Choose table</button></div>
-                <div class="row between" style="margin-top:8px"><span class="small" id="taxScreenConfigSource"></span><button class="blue" id="applyTaxonomySettingsBtn" type="button">Apply optional re-screen settings</button></div>
+                <div class="taxonomy-path"><input id="screenRefPath" type="text" placeholder="Reference FASTA path"><button class="secondary" id="chooseTaxonomyRefBtn" type="button">Choose FASTA</button></div>
+                <label class="small" id="taxonomyTableLabel" for="screenTaxaPath" style="display:block;margin-top:8px">Taxonomy mapping table (optional only when taxonomy is present in FASTA headers)</label>
+                <div class="taxonomy-path"><input id="screenTaxaPath" type="text" placeholder="Reference ID → taxonomy TSV/CSV"><button class="secondary" id="chooseTaxonomyTableBtn" type="button">Choose table</button></div><div id="taxonomyEditorStatus" class="small" role="status" aria-live="polite" style="margin-top:5px"></div>
+                <div class="row between" style="margin-top:8px"><span class="small" id="taxScreenConfigSource"></span><button class="blue" id="applyTaxonomySettingsBtn" type="button">Save / update database</button></div>
               </details>
+              <label class="small" style="display:flex;align-items:center;gap:8px;margin:12px 0 4px">
+                <input id="rerunTaxonomyCheck" type="checkbox" style="width:auto">
+                Also classify individual trimmed primer reads during Process All (optional)
+              </label>
+              <p class="help">Process All always classifies assembled consensus sequences. This optional setting also screens all trimmed primer reads during that batch and writes per-database read-taxonomy/concordance reports. Individual isolate inspection never launches taxonomy searches. Manually accepted candidates are classified together when you rebuild final cohort outputs.</p>
             </div>
             <div class="runbar"><button class="blue" id="runBtn">Inspect and assemble this isolate</button><span id="runStatus" class="statusline" role="status" aria-live="polite"></span></div>
           </div>
@@ -197,14 +302,48 @@ const SETTING_INFO=[
 function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function pillClass(q){return q==='FAIL_QC'?'fail':q==='PASS_WITH_WARNINGS'?'warn':q==='PASS_HIGH_CONFIDENCE'?'pass':'neutral'}
 async function api(path,body){let r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});let j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j}
+function setTheme(theme){let dark=theme==='dark';document.documentElement.dataset.theme=dark?'dark':'light';localStorage.setItem('sangerStudioTheme',dark?'dark':'light');let button=$('#themeToggle');if(button){button.textContent=dark?'Light mode':'Dark mode';button.setAttribute('aria-pressed',String(dark));button.title=dark?'Switch to light theme':'Switch to dark theme'}}
+setTheme(localStorage.getItem('sangerStudioTheme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
+$('#themeToggle').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
 function setStatus(node,msg,error=false){node.textContent=msg;node.className=error?'error':'small'}
 function renderSettings(){let p=studioState.policy,unit={min_quality:' Phred',min_read_length:' bp',min_final_length:' bp',min_mean_quality:' Phred',max_output_expected_errors:' errors',warn_n_percent:'%',max_n_percent:'%',min_overlap:' bp',min_overlap_identity:' fraction'};$('#settings').innerHTML=SETTING_INFO.map(([k,label,help])=>`<div class="setting"><label for="s_${k}">${label}</label><input id="s_${k}" type="number" step="${k.includes('identity')?'0.01':(k==='min_mean_quality'||k.includes('errors')||k.includes('percent')?'0.1':'1')}" value="${esc(p[k])}"><div class="explain">${help} Default: ${esc(p[k])}${unit[k]}.</div></div>`).join('')}
-function renderSamples(){let q=$('#sampleSearch')?.value?.toLowerCase()||'';let samples=(studioState?.samples||[]).filter(s=>s.sequence_id.toLowerCase().includes(q));$('#samples').innerHTML=samples.map(s=>`<div class="sample ${s.sequence_id===activeId?'active':''}" data-id="${esc(s.sequence_id)}"><div><div class="sampleid">${esc(s.sequence_id)}</div><div class="samplemeta">${esc(s.processing_mode)} · ${s.read_count} read(s)</div></div><span class="count">${s.missing_files?'MISSING':'READY'}</span></div>`).join('')||'<div class="small" style="padding:10px">No isolates loaded.</div>';document.querySelectorAll('.sample').forEach(el=>el.onclick=()=>selectSample(el.dataset.id))}
+function renderSamples(){
+ const allSamples=studioState?.samples||[];
+ const reviewStatuses=studioState?.latest_batch_sample_review_statuses||[];
+ const statusById=new Map(reviewStatuses.map(item=>[String(item.sequence_id||''),item]));
+ const query=$('#sampleSearch')?.value?.trim().toLowerCase()||'';
+ const filter=$('#sampleStatusFilter')?.value||'all';
+ const samples=allSamples.filter(sample=>{
+  if(!String(sample.sequence_id||'').toLowerCase().includes(query))return false;
+  const status=statusById.get(sample.sequence_id);
+  if(filter==='review')return Boolean(status&&(status.needs_review||status.qc_class!=='PASS_HIGH_CONFIDENCE'));
+  if(filter!=='all')return Boolean(status&&status.qc_class===filter);
+  return true;
+ });
+ const reviewCount=reviewStatuses.filter(item=>item.needs_review||item.qc_class!=='PASS_HIGH_CONFIDENCE').length;
+ const summary=$('#sampleListSummary');
+ if(summary){
+  summary.textContent=reviewStatuses.length
+   ? `${samples.length} of ${allSamples.length} isolates shown · ${reviewCount} require review`
+   : `${samples.length} of ${allSamples.length} isolates loaded`;
+ }
+ const filterControl=$('#sampleStatusFilter');
+ if(filterControl)filterControl.disabled=!reviewStatuses.length;
+ $('#samples').innerHTML=samples.map(sample=>{
+  const status=statusById.get(sample.sequence_id);
+  const statusBadge=status
+   ? `<span class="pill ${pillClass(status.qc_class)} sample-status" title="${esc(status.reasons||status.recommendation||status.status||'Batch QC status')}">${esc(status.qc_class||'UNKNOWN')}</span>`
+   : `<span class="count sample-status">${sample.missing_files?'MISSING':'READY'}</span>`;
+  const meta=`${sample.processing_mode} · ${sample.read_count} read(s)${status&&status.assembly_status?` · ${esc(status.assembly_status)}`:''}`;
+  return `<div class="sample ${sample.sequence_id===activeId?'active':''}" data-id="${esc(sample.sequence_id)}"><div class="sample-main"><div class="sampleid">${esc(sample.sequence_id)}</div><div class="samplemeta">${meta}</div></div>${statusBadge}</div>`;
+ }).join('')||'<div class="small" style="padding:10px">No isolates match these filters.</div>';
+ document.querySelectorAll('#samples .sample').forEach(el=>el.onclick=()=>selectSample(el.dataset.id));
+}
 function selectSample(id){
  if(inspectionRunning){setRunFeedback(`Inspection is still running for ${activeId}. Wait for it to finish before changing isolates.`);return}
  const s=(studioState.samples||[]).find(x=>x.sequence_id===id);if(!s)return;
  activeId=id;
- $('#sampleTaxonomyStatus').textContent=studioState.onboarding_taxonomy?.loaded?'Assistant pre-screened assignments loaded':'NOT_SCREENED — no cached assignments';
+ // Taxonomy evidence is displayed in the shared onboarding status panel.
  // Processing mode is an isolate-specific override. Always return the control
  // to "Use map setting" on isolate changes; otherwise a prior best_read or
  // assemble click can silently override the next isolate's own map setting.
@@ -229,9 +368,11 @@ function applySequenceProfile(){
 }
 async function applyLoadedMap(data){
  if(data.cancelled)return;
- studioState.samples=data.samples||[];studioState.map_path=data.path||'';studioState.input_source=data.input_kind||studioState.input_source;sampleRows=data.samples||[];
+ studioState.samples=data.samples||[];studioState.map_path=data.path||'';studioState.input_source=data.input_kind||studioState.input_source;studioState.primer_mapping=data.primer_mapping||studioState.primer_mapping||{};sampleRows=data.samples||[];
+ studioState.latest_batch_sample_review_statuses=[];
+ $('#sampleSearch').value='';$('#sampleStatusFilter').value='all';
  if(data.path)$('#mapPath').value=data.path;else if(data.quick_map)$('#mapPath').value='';
- if(data.taxonomy_loaded===false||['standalone_sample_map','normalised_read_map','raw_chromatograms'].includes(data.input_kind)){
+ if(data.taxonomy_loaded===false||['standalone_sample_map','normalised_read_map','raw_chromatograms','primer_workbook_and_ab1_directory'].includes(data.input_kind)){
   studioState.onboarding_taxonomy={loaded:false,message:'No pre-screened taxonomy is loaded (NOT_SCREENED).'};
   cohortReview=cohortReview||null;
  }
@@ -246,7 +387,7 @@ async function chooseReads(){$('#browserReadsInput').click()}
 async function uploadAb1Zip(file){
  if(!file)return;
  const button=$('#uploadZipBtn');button.disabled=true;
- setStatus($('#mapStatus'),`Uploading ${file.name}…`);
+ setStatus($('#mapStatus'),`Uploading ${file.name})…`);
  try{
   const response=await fetch('/api/upload-ab1-zip',{
    method:'POST',headers:{'Content-Type':'application/zip','X-Filename':encodeURIComponent(file.name)},
@@ -263,7 +404,7 @@ async function handleBrowserUpload(purpose,input){
  const files=Array.from(input.files||[]);if(!files.length)return;
  const form=new FormData();form.append('purpose',purpose);
  files.forEach(f=>form.append('files',f,f.webkitRelativePath||f.name));
- const status=purpose==='folder'?$('#mapStatus'):purpose==='reads'?$('#mapStatus'):purpose==='map'?$('#mapStatus'):purpose==='review'?$('#cohortReviewStatus'):$('#taxScreenStatus');
+ const status=purpose==='folder'||purpose==='reads'||purpose==='map'||purpose==='primer_workbook'?$('#mapStatus'):purpose==='review'?$('#cohortReviewStatus'):$('#taxScreenStatus');
  setStatus(status,`Uploading ${files.length} selected file(s)…`);
  try{
   const response=await fetch('/api/browser-upload',{method:'POST',body:form});
@@ -273,29 +414,111 @@ async function handleBrowserUpload(purpose,input){
    if(data.screen_ref){studioState.screen_ref=data.screen_ref;$('#screenRefPath').value=data.screen_ref;}
    if(data.screen_taxa!==undefined){studioState.screen_taxa=data.screen_taxa||'';$('#screenTaxaPath').value=studioState.screen_taxa;}
    await applyLoadedMap(data);renderOnboardingTaxonomyState(studioState.onboarding_taxonomy);
-   updateTaxonomyScreenStatus(data.taxonomy_loaded?'Pre-screened Assistant taxonomy loaded. VSEARCH remains optional.':'No cached taxonomy (NOT_SCREENED). Fresh VSEARCH remains opt-in.');
+   updateTaxonomyScreenStatus(data.taxonomy_loaded?'Pre-screened Assistant taxonomy loaded. Fresh core-classifier screening is optional.':'No cached taxonomy (NOT_SCREENED). Fresh core-classifier screening remains opt-in.');
   }else if(purpose==='reads'){
    data.quick_map=true;data.status_message=`Loaded ${data.samples.length} isolate(s), ${data.read_count} read(s) from uploaded chromatograms.`;await applyLoadedMap(data);
    $('#mapStatus').textContent=data.status_message+' Check inferred IDs, primers and directions before assembly.';
   }else if(purpose==='map'){await applyLoadedMap(data);$('#mapStatus').textContent='Sample map loaded. All read paths were resolved.'}
+  else if(purpose==='primer_workbook'){await applyLoadedMap(data);$('#mapStatus').textContent=data.status_message||'Primer workbook mapped to the AB1 directory.'}
   else if(purpose==='review'){await attachReviewFromData(data)}
-  else if(purpose==='taxonomy_ref'){Object.assign(studioState,data);$('#screenRefPath').value=data.screen_ref;$('#screenTaxaPath').value=data.screen_taxa;updateTaxonomyScreenStatus('Reference uploaded for optional re-screening.')}
-  else if(purpose==='taxonomy_taxa'){Object.assign(studioState,data);$('#screenRefPath').value=data.screen_ref;$('#screenTaxaPath').value=data.screen_taxa;updateTaxonomyScreenStatus('Taxonomy mapping uploaded and configured.')}
+  else if(purpose==='taxonomy_ref'){$('#screenRefPath').value=data.selected_reference_fasta||'';updateTaxonomyScreenStatus('Reference uploaded. Enter its database name and save it to the list.');updateTaxonomyEditorState()}
+  else if(purpose==='taxonomy_taxa'){$('#screenTaxaPath').value=data.selected_taxonomy_table||'';updateTaxonomyScreenStatus('Taxonomy mapping uploaded. Save it with the database entry.');updateTaxonomyEditorState()}
  }catch(e){setStatus(status,e.message,true)}finally{input.value=''}
 }
-async function chooseOutput(){const path=window.prompt('Enter the output directory path on this computer:',studioState.out||'');if(!path)return;try{let d=await api('/api/set-output',{path});studioState.out=d.out;$('#outputPath').textContent=d.out;$('#outputBadge').textContent='Output: '+d.out}catch(e){setStatus($('#batchStatus'),e.message,true)}}
-function updateTaxonomyScreenStatus(message){$('#taxScreenStatus').textContent=message;$('#taxScreenConfigSource').textContent=studioState.taxonomy_config_path?`Auto-detected from ${studioState.taxonomy_config_path}`:''}
+async function chooseOutput(){const path=window.prompt('Enter the output directory path on this computer:',studioState.out||'');if(!path)return;try{let d=await api('/api/set-output',{path});studioState.out=d.out;studioState.latest_batch_available=!!d.latest_batch_available;studioState.manual_sequence_selection_count=d.manual_sequence_selection_count||0;studioState.latest_batch_name=d.latest_batch_name||'';studioState.manual_sequence_selections=d.manual_sequence_selections||[];$('#outputPath').textContent=d.out;$('#outputBadge').textContent='Output: '+d.out;$('#rebuildFinalCohortBtn').disabled=!studioState.latest_batch_available;if(studioState.latest_batch_available)$('#rebuildFinalCohortStatus').textContent='A completed batch is available for manual sequence review and cohort rebuilding.'}catch(e){setStatus($('#batchStatus'),e.message,true)}}
+function updateTaxonomyScreenStatus(message){$('#taxScreenStatus').textContent=message;$('#taxScreenConfigSource').textContent=studioState.taxonomy_config_path?`Project configuration: ${studioState.taxonomy_config_path}`:''}
 function renderOnboardingTaxonomyState(data){
  const loaded=Boolean(data&&data.loaded);
  $('#onboardingTaxonomyStatus').textContent=loaded?'Pre-screened loaded':'NOT_SCREENED';
  $('#onboardingTaxonomyDetails').textContent=loaded
-  ? `${data.isolate_count} isolates · ${data.read_count} mapped reads · ${data.taxonomy_read_count} taxonomy assignments · ${data.hit_count} candidate hits · ${data.partner_count||data.map_paths?.length||0} paired dataset(s)${data.partner_names?.length?` · ${data.partner_names.join(', ')}`:''}`
-  : 'No pre-screened taxonomy is loaded. This is valid for standalone Sanger work. Select a reference FASTA and opt into VSEARCH when fresh taxonomy is needed.';
+  ? `${data.isolate_count||0} isolates · ${data.read_count||0} mapped reads · ${data.taxonomy_read_count||0} taxonomy assignments · ${data.hit_count||0} candidate hits · ${data.partner_count||data.map_paths?.length||0} paired dataset(s)${data.partner_names?.length?` · ${data.partner_names.join(', ')}`:''}`
+  : 'No pre-screened taxonomy is loaded. This is valid for standalone Sanger work. Select and enable taxonomy databases above when fresh taxonomy assignments are needed.';
 }
-async function applyTaxonomySettings(){
- try{let d=await api('/api/set-taxonomy-screen',{screen_ref:$('#screenRefPath').value,screen_taxa:$('#screenTaxaPath').value});studioState.screen_ref=d.screen_ref;studioState.screen_taxa=d.screen_taxa;studioState.taxonomy_screen_enabled=d.enabled;updateTaxonomyScreenStatus(d.enabled?'Reference saved. Fresh VSEARCH runs only when the re-screen checkbox is enabled; otherwise cached onboarding taxonomy is used when available.':'No reference configured; VSEARCH re-screening unavailable.');}
- catch(e){setStatus($('#taxScreenStatus'),e.message,true)}
+function taxonomyMappingRequired(name,reference){
+ const label=String(name||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_');
+ const path=String(reference||'').replaceAll('\\','/').toLowerCase();
+ const parts=path.split('/').filter(Boolean);
+ const filename=parts[parts.length-1]||'';
+ return /^gg2(?:_|$)/.test(label)
+  || parts.some(part=>/^gg2(?:_[a-z0-9]+)*$/.test(part))
+  || (filename.includes('2024.09')&&filename.includes('backbone.full-length'));
 }
+function taxonomyEditorDraftState(){
+ const name=$('#taxonomyDatabaseName').value.trim();
+ const reference=$('#screenRefPath').value.trim();
+ const taxa=$('#screenTaxaPath').value.trim();
+ if(!name&&!reference&&!taxa)return {dirty:false,name,reference,taxa,saved:null};
+ const saved=(studioState?.taxonomy_databases||[]).find(db=>String(db.name||'').toLowerCase()===name.toLowerCase())||null;
+ const norm=value=>String(value||'').trim().replaceAll('\\','/').toLowerCase();
+ const dirty=!saved||norm(saved.reference_fasta)!==norm(reference)||norm(saved.taxonomy_table)!==norm(taxa);
+ return {dirty,name,reference,taxa,saved};
+}
+function updateTaxonomyEditorState(){
+ const draft=taxonomyEditorDraftState();
+ const required=taxonomyMappingRequired(draft.name,draft.reference);
+ const label=$('#taxonomyTableLabel'),status=$('#taxonomyEditorStatus');
+ label.textContent=required
+  ?'Taxonomy mapping table (REQUIRED for GG2; FASTA-header fallback is not supported)'
+  :'Taxonomy mapping table (optional only when taxonomy is present in FASTA headers)';
+ if(required&&!draft.taxa){
+  status.textContent='GG2 requires the separate 2024.09.taxonomy.id.tsv.gz mapping table. Do not run classification without it.';
+  status.className='small error';
+ }else if(draft.dirty){
+  status.textContent=`Unsaved database changes${required?' — including the mandatory GG2 taxonomy mapping':''}. Save / update database before inspection or Process All.`;
+  status.className='small error';
+ }else if(required){
+  status.textContent='GG2 external taxonomy mapping is saved. Classification will use this table, not FASTA headers.';
+  status.className='small';
+ }else if(draft.taxa){
+  status.textContent='External taxonomy mapping table selected.';
+  status.className='small';
+ }else{
+  status.textContent='This database may use taxonomy parsed from FASTA headers.';
+  status.className='small';
+ }
+}
+function renderTaxonomyDatabaseList(){
+ const databases=studioState.taxonomy_databases||[];
+ if(!databases.length){$('#taxonomyDatabaseList').textContent='No taxonomy databases configured. Add a reference FASTA to enable classification.';updateTaxonomyEditorState();return;}
+ $('#taxonomyDatabaseList').innerHTML=databases.map(db=>{
+  const required=Boolean(db.taxonomy_mapping_required)||taxonomyMappingRequired(db.name,db.reference_fasta);
+  const source=db.taxonomy_table
+   ?`· external mapping table: ${esc(db.taxonomy_table)}`
+   :(required
+    ?'· <strong class="error">EXTERNAL TAXONOMY TABLE REQUIRED — MISSING; FASTA-header fallback disabled</strong>'
+    :'· taxonomy from FASTA headers');
+  return `<div class="row between" style="padding:7px 0;border-bottom:1px solid var(--line)">
+  <label style="display:flex;align-items:center;gap:7px;flex:1"><input type="checkbox" data-tax-enabled="${esc(db.name)}" ${db.enabled?'checked':''} style="width:auto"><span><strong>${esc(db.name)}</strong><div class="small">${esc(db.reference_fasta||'')} ${source}</div></span></label>
+  <label class="small" title="Primary database" style="display:flex;align-items:center;gap:4px"><input type="radio" name="primaryTaxonomyDatabase" data-tax-primary="${esc(db.name)}" ${db.primary?'checked':''} ${db.enabled?'':'disabled'} style="width:auto">Primary</label>
+  <button class="quiet" type="button" data-tax-remove="${esc(db.name)}">Remove</button>
+ </div>`;
+ }).join('');
+ updateTaxonomyEditorState();
+}
+async function persistTaxonomyDatabaseSelection(){
+ const editorWasDirty=taxonomyEditorDraftState().dirty;
+ const databases=(studioState.taxonomy_databases||[]).map(db=>({...db}));
+ const enabled=new Map();document.querySelectorAll('[data-tax-enabled]').forEach(el=>enabled.set(el.dataset.taxEnabled,el.checked));
+ const primary=document.querySelector('[data-tax-primary]:checked')?.dataset.taxPrimary||'';
+ databases.forEach(db=>{db.enabled=enabled.has(db.name)?enabled.get(db.name):!!db.enabled;db.primary=db.name===primary&&db.enabled;});
+ if(!databases.some(db=>db.primary)){const first=databases.find(db=>db.enabled);if(first)first.primary=true;}
+ try{const result=await api('/api/set-taxonomy-databases',{taxonomy_databases:databases});Object.assign(studioState,result);renderTaxonomyDatabaseList();updateTaxonomyScreenStatus(`${result.selected_database_count||0} taxonomy database(s) selected.`);if(!editorWasDirty){const primary=(studioState.taxonomy_databases||[]).find(db=>db.primary);$('#taxonomyDatabaseName').value=primary?.name||'';$('#screenRefPath').value=primary?.reference_fasta||'';$('#screenTaxaPath').value=primary?.taxonomy_table||'';}updateTaxonomyEditorState()}catch(e){setStatus($('#taxScreenStatus'),e.message,true);renderTaxonomyDatabaseList()}
+}
+async function saveTaxonomyDatabase(){
+ const name=$('#taxonomyDatabaseName').value.trim(),reference=$('#screenRefPath').value.trim(),taxa=$('#screenTaxaPath').value.trim();
+ if(!name||!reference){setStatus($('#taxScreenStatus'),'Enter a database name and reference FASTA.',true);return;}
+ if(taxonomyMappingRequired(name,reference)&&!taxa){
+  setStatus($('#taxScreenStatus'),`${name} requires the external GG2 taxonomy mapping table (2024.09.taxonomy.id.tsv.gz). FASTA-header taxonomy fallback is disabled.`,true);
+  updateTaxonomyEditorState();
+  return;
+ }
+ const old=studioState.taxonomy_databases||[],same=old.find(db=>String(db.name).toLowerCase()===name.toLowerCase());
+ const databases=old.filter(db=>String(db.name).toLowerCase()!==name.toLowerCase()).map(db=>({...db}));
+ const anyEnabled=databases.some(db=>db.enabled);
+ databases.push({name,reference_fasta:reference,taxonomy_table:taxa,enabled:true,primary:same?!!same.primary:!anyEnabled,source:'user'});
+ try{const result=await api('/api/set-taxonomy-databases',{taxonomy_databases:databases});Object.assign(studioState,result);renderTaxonomyDatabaseList();updateTaxonomyScreenStatus(`Saved ${name}; ${result.selected_database_count} database(s) selected.`);updateTaxonomyEditorState()}catch(e){setStatus($('#taxScreenStatus'),e.message,true)}
+}
+async function applyTaxonomySettings(){await saveTaxonomyDatabase()}
 async function chooseTaxonomyRef(){$('#browserTaxRefInput').click()}
 async function chooseTaxonomyTable(){$('#browserTaxTableInput').click()}
 async function shutdownStudio(){
@@ -515,20 +738,13 @@ async function inspect(){
  const effectiveMode=requestedMode==='map'?mapMode:requestedMode;
  let rows=[...document.querySelectorAll('#readRows tr')].map(r=>({file:r.dataset.file,primer:r.querySelector('.primer').value,direction:r.querySelector('.direction').value}));
  if(rows.some(r=>!r.primer||!r.direction)){setRunFeedback('Set a primer and direction for every read before processing.',{error:true});return}
- const rerun=$('#rerunTaxonomyCheck').checked;
- const reference=$('#screenRefPath').value||studioState.screen_ref||'configured reference';
- const referenceName=String(reference).split(/[\\/]/).pop();
  const modeLabel=effectiveMode==='best_read'?'single best read (assembly skipped)':'assemble primer reads';
- const body={sequence_id:inspectedId,reads:rows,processing_mode:requestedMode,settings:readSettings(),sequence_type:$('#sequenceType').value,custom_primer_sequences:$('#customPrimerSequences').value,rerun_taxonomy:rerun};
+ const body={sequence_id:inspectedId,reads:rows,processing_mode:requestedMode,settings:readSettings(),sequence_type:$('#sequenceType').value,custom_primer_sequences:$('#customPrimerSequences').value,rerun_taxonomy:false};
  inspectionRunning=true;$('#shutdownBtn').disabled=true;
  const runButtons=[$('#runBtn'),$('#runBtnSidebar')].filter(Boolean);
  const originalButtonLabels=runButtons.map(b=>b.textContent);
- runButtons.forEach(b=>{b.disabled=true;b.innerHTML=rerun?'<span class="spinner"></span> Inspect + VSEARCH running…':'<span class="spinner"></span> Inspecting isolate…'});
- const runningMessage=rerun
-  ? `Inspecting ${inspectedId} using ${modeLabel} and running a FRESH VSEARCH taxonomy screen against ${referenceName} on the current trimmed reads. VSEARCH is running as part of this inspection and may take several minutes…`
-  : `Inspecting ${inspectedId} using ${modeLabel}; taxonomy will use pre-screened onboarding results where available…`;
- setRunFeedback(runningMessage,{loading:true});
- if(rerun)updateTaxonomyScreenStatus(`RUNNING: fresh VSEARCH for ${inspectedId} against ${referenceName} using the current trimmed reads…`);
+ runButtons.forEach(b=>{b.disabled=true;b.innerHTML='<span class="spinner"></span> Inspecting isolate…'});
+ setRunFeedback(`Inspecting ${inspectedId} using ${modeLabel}; no taxonomy search is run during individual inspection…`,{loading:true});
  $('#results').classList.add('hidden');
  try{
   let r=await api('/api/inspect',body);lastInspection=r;
@@ -541,48 +757,111 @@ async function inspect(){
    (resolvedSample.reads||[]).forEach(read=>{read.processing_mode=r.processing_mode});
   }
   renderResult(r);
-  setRunFeedback(rerun?(r.taxonomy_screen_message||'Fresh VSEARCH taxonomy screening completed as part of this inspection.'):'Inspection complete.');
-  if(rerun)updateTaxonomyScreenStatus(r.taxonomy_screen_message||'Fresh VSEARCH completed.');
+  setRunFeedback('Inspection complete.');
  }catch(e){
-  setRunFeedback(rerun?`Inspection/VSEARCH failed: ${e.message}`:e.message,{error:true});
-  if(rerun)updateTaxonomyScreenStatus(`FAILED: ${e.message}`);
+  setRunFeedback(e.message,{error:true});
  }finally{
   inspectionRunning=false;$('#shutdownBtn').disabled=false;
   runButtons.forEach((b,i)=>{b.disabled=!activeId;b.textContent=originalButtonLabels[i]||'Inspect and assemble this isolate'});
  }
 }
 async function processAll(){
+ const editorDraft=taxonomyEditorDraftState();
+ if(editorDraft.dirty){
+  setStatus($('#batchStatus'),'Taxonomy database editor contains unsaved changes. Save / update the database entry before Process All; the saved configuration, not the editor draft, is used for classification.',true);
+  updateTaxonomyEditorState();
+  return;
+ }
+ const missingMappings=(studioState?.taxonomy_databases||[]).filter(db=>db.enabled&&(
+  Boolean(db.taxonomy_mapping_required)||taxonomyMappingRequired(db.name,db.reference_fasta)
+ )&&!String(db.taxonomy_table||'').trim());
+ if(missingMappings.length){
+  const message=missingMappings.map(db=>`${db.name} requires the external 2024.09.taxonomy.id.tsv.gz mapping table`).join('; ');
+  setStatus($('#batchStatus'),`Cannot start Process All: ${message}. FASTA-header taxonomy fallback is disabled. Upload the mapping table and save the database entry.`,true);
+  updateTaxonomyEditorState();
+  return;
+ }
  let rows=[...document.querySelectorAll('#readRows tr')].map(r=>({file:r.dataset.file,primer:r.querySelector('.primer').value,direction:r.querySelector('.direction').value}));
  let rerun=$('#rerunTaxonomyCheck').checked,reference=$('#screenRefPath').value||studioState.screen_ref||'configured reference';
  let body={sequence_id:activeId,reads:rows,processing_mode:$('#mode')?.value||'map',settings:readSettings(),sequence_type:$('#sequenceType').value,custom_primer_sequences:$('#customPrimerSequences').value,rerun_taxonomy:rerun};
  let button=$('#processAllBtn');button.disabled=true;button.innerHTML='<span class="spinner"></span> Processing all mapped isolates…';
  batchRunning=true;$('#shutdownBtn').disabled=true;
- setStatus($('#batchStatus'),rerun?`Processing the batch and running fresh VSEARCH taxonomy screening against ${String(reference).split(/[\\/]/).pop()} using current trimmed reads. This may take several minutes…`:'Running the shared Paper Trail/Merge Meeting pipeline for the full map. This may take a while.');
- if(rerun)updateTaxonomyScreenStatus(`RUNNING: fresh VSEARCH batch screening against ${String(reference).split(/[\\/]/).pop()}…`);
+ setStatus($('#batchStatus'),rerun?`Processing the batch and running the core BranchManager classifier against the selected databases (primary: ${String(reference).split(/[\\/]/).pop()} ) using current trimmed reads. This may take several minutes…`:'Running QC, assembly and final-consensus taxonomy assignment using the configured primary database for the full map. This may take a while.');
+ if(rerun)updateTaxonomyScreenStatus(`RUNNING: core BranchManager classification against selected databases (primary: ${String(reference).split(/[\\/]/).pop()})…`);
  try{
   let r=await api('/api/process-all',body);let counts=Object.entries(r.qc_counts||{}).map(([k,v])=>`${k}: ${v}`).join(' · ');
-  let tax=r.taxonomy_mode==='fresh_vsearch'?` · ${r.taxonomy_screen_message||'Fresh VSEARCH re-screen completed'}`:(r.taxonomy_mode==='assistant_onboarding_cache'?' · reused onboarding taxonomy':'');
+  let tax=r.taxonomy_mode==='fresh_core_classifier'?` · ${r.taxonomy_screen_message||'Core BranchManager taxonomy screening completed'}`:(r.taxonomy_mode==='assistant_onboarding_cache'?' · reused onboarding taxonomy':'');
   let freshness=r.taxonomy_freshness==='STALE_TRIMMED_SEQUENCE_CHANGED'?' · WARNING: cached taxonomy is stale for changed trimmed reads':(r.taxonomy_freshness==='MATCHES_CURRENT_TRIMMED_READS'?' · cached taxonomy matches current trimmed reads':'');
-  $('#batchStatus').innerHTML=`Processed ${r.sample_count} isolate(s). ${esc(counts)}${esc(tax)}${esc(freshness)}. <a href="${esc(r.bundle_url)}" download>Download complete results bundle</a>`;
-  if(rerun)updateTaxonomyScreenStatus(r.taxonomy_screen_message||'Fresh VSEARCH batch screening completed.');
+  const reportLink=r.final_taxonomic_assignments_url?` · <a href="${esc(r.final_taxonomic_assignments_url)}" download>Primary taxonomy report (${esc(r.primary_taxonomy_database||'primary')})</a>`:'';
+  const databaseLinks=Object.entries(r.database_assignment_reports||{}).map(([name,item])=>`<a href="${esc(item.url)}" download>${esc(name)} assignments</a>`);
+  const potentialLinks=Object.entries(r.database_potential_reports||{}).map(([name,item])=>`<a href="${esc(item.url)}" download>${esc(name)} potential hits</a>`);
+  if(r.all_databases_assignment_report_url)databaseLinks.push(`<a href="${esc(r.all_databases_assignment_report_url)}" download>All-database assignments</a>`);
+  if(r.all_databases_potential_report_url)potentialLinks.push(`<a href="${esc(r.all_databases_potential_report_url)}" download>All-database potential hits</a>`);
+  const databaseReportLinks=[...databaseLinks,...potentialLinks].length?`<br>Database reports: ${[...databaseLinks,...potentialLinks].join(' · ')}`:'';
+  const fastaLink=r.all_assembled_isolates_fasta_url?` · <a href="${esc(r.all_assembled_isolates_fasta_url)}" download>All assembled isolates FASTA</a>`:'';
+  const taxonomyCounts=Object.entries(r.final_taxonomy_counts||{}).map(([k,v])=>`${k}: ${v}`).join(' · ');
+  $('#batchStatus').innerHTML=`Processed ${r.sample_count} isolate(s). ${esc(counts)} · Final consensus taxonomy: ${esc(taxonomyCounts||'not available')}${esc(tax)}${esc(freshness)}. <a href="${esc(r.bundle_url)}" download>Download complete results bundle</a>${reportLink}${fastaLink}${databaseReportLinks}`;
+  $('#rebuildFinalCohortBtn').disabled=false;
+  $('#rebuildFinalCohortStatus').textContent='Batch completed. Inspect isolates without a consensus, select a read/candidate, and accept it with reviewer and rationale before rebuilding.';
+  studioState.latest_batch_available=true;
+  studioState.latest_batch_name=r.batch_name||studioState.latest_batch_name;
+  studioState.latest_batch_sample_review_statuses=r.sample_review_statuses||[];
+  $('#sampleSearch').value='';
+  $('#sampleStatusFilter').value='all';
+  renderSamples();
+  studioState.manual_sequence_selections=(studioState.manual_sequence_selections||[]).filter(x=>x.batch_name===studioState.latest_batch_name);
+  studioState.manual_sequence_selection_count=studioState.manual_sequence_selections.length;
+  if(rerun)updateTaxonomyScreenStatus(r.taxonomy_screen_message||'Core BranchManager taxonomy classification completed.');
   let link=$('#batchStatus a');link.click();
  }catch(e){
-  setStatus($('#batchStatus'),rerun?`Batch/VSEARCH failed: ${e.message}`:e.message,true);
+  setStatus($('#batchStatus'),rerun?`Batch/classification failed: ${e.message}`:e.message,true);
   if(rerun)updateTaxonomyScreenStatus(`FAILED: ${e.message}`);
  }
- finally{batchRunning=false;$('#shutdownBtn').disabled=false;button.disabled=false;button.textContent='Process and download all'}
+ finally{batchRunning=false;$('#shutdownBtn').disabled=false;button.disabled=false;button.textContent='Process All Isolates'}
+}
+
+async function rebuildFinalCohortOutputs(){
+ const button=$('#rebuildFinalCohortBtn');button.disabled=true;button.textContent='Rebuilding cohort outputs…';
+ setStatus($('#rebuildFinalCohortStatus'),'Combining original consensus sequences with manually accepted candidates and regenerating the final reports…');
+ try{
+  const r=await api('/api/rebuild-final-cohort-outputs',{});
+  const links=[
+   `<a href="${esc(r.bundle_url)}" download>Download rebuilt cohort bundle</a>`,
+   `<a href="${esc(r.final_taxonomic_assignments_url)}" download>Final taxonomic assignments TSV</a>`,
+   `<a href="${esc(r.all_accepted_marker_sequences_url)}" download>All accepted marker sequences FASTA</a>`,
+   `<a href="${esc(r.all_assembled_isolates_fasta_url)}" download>Original assembled-only FASTA</a>`,
+   `<a href="${esc(r.manual_sequence_selections_url)}" download>Manual sequence decisions TSV</a>`,
+   ...Object.entries(r.database_assignment_reports||{}).map(([name,item])=>`<a href="${esc(item.url)}" download>${esc(name)} assignments</a>`),
+   ...Object.entries(r.database_potential_reports||{}).map(([name,item])=>`<a href="${esc(item.url)}" download>${esc(name)} potential hits</a>`),
+   ...(r.all_databases_assignment_report_url?[`<a href="${esc(r.all_databases_assignment_report_url)}" download>All-database assignments</a>`]:[]),
+   ...(r.all_databases_potential_report_url?[`<a href="${esc(r.all_databases_potential_report_url)}" download>All-database potential hits</a>`]:[])
+  ];
+  const skipped=(r.skipped_manual_selections||[]).length;
+  const manualTax=r.manual_taxonomy_stage||{};
+  const taxMessage=manualTax.status==='COMPLETE'
+   ? ` Manual-candidate taxonomy: ${manualTax.classified_count||0} classified in one batch${manualTax.cached_count?`, ${manualTax.cached_count} reused from cache`:''}.`
+   : manualTax.status==='CACHED'
+    ? ` Manual-candidate taxonomy: all ${manualTax.cached_count||0} result(s) reused from cache.`
+    : manualTax.status==='FAILED'
+     ? ` Manual-candidate taxonomy failed for ${manualTax.failed_count||0} candidate(s): ${esc(manualTax.error||'see rebuild manifest')}`
+     : manualTax.status==='NOT_SCREENED'
+      ? ' Manual-candidate taxonomy was not run because no databases were recorded in the Process All batch.'
+      : '';
+  $('#rebuildFinalCohortStatus').innerHTML=`Rebuilt successfully: ${r.assembled_consensus_count} assembled consensus(es) + ${r.manually_accepted_sequence_count} manually accepted sequence(s) = ${r.combined_accepted_sequence_count} accepted marker sequence(s).${taxMessage}${skipped?` ${skipped} saved decision(s) were not included; see rebuild manifest.`:''}<br>${links.join(' · ')}`;
+ }catch(e){setStatus($('#rebuildFinalCohortStatus'),e.message,true)}
+ finally{button.disabled=false;button.textContent='Rebuild Final Cohort Outputs'}
 }
 
 function renderTaxonomyResults(r){
  const host=$('#taxonomyResults');
- if(!r.taxonomy_screen_requested&&r.taxonomy_freshness!=='FRESH_VSEARCH_RERUN'){
-  host.innerHTML='<div class="taxonomy-results"><h3>Primer-read taxonomy evidence</h3><p class="taxon-muted">No pre-screened taxonomy assignments were found for these read IDs. This is normal for standalone input: the status is NOT_SCREENED. Configure a reference FASTA and enable optional VSEARCH to generate fresh assignments.</p></div>';
+ if(!r.taxonomy_screen_requested&&r.taxonomy_freshness!=='FRESH_CORE_CLASSIFIER'){
+  host.innerHTML='<div class="taxonomy-results"><h3>Primer-read taxonomy evidence</h3><p class="taxon-muted">No pre-screened taxonomy assignments were found for these read IDs. This is normal for standalone input: the status is NOT_SCREENED. Select taxonomy databases and enable optional read-level screening to generate fresh assignments with the core classifier.</p></div>';
   return;
  }
  const reads=r.taxonomy_reads||[],hits=r.taxonomy_hits||[];
  const concordance=r.taxonomy_concordance||'NOT_REPORTED';
  let html=`<div class="taxonomy-results"><h3>Primer-read taxonomy evidence</h3><p><b>Source:</b> ${esc(r.taxonomy_source||'Taxonomy screen')} · <b>Inter-read comparison:</b> ${esc(concordance)} <span class="taxon-muted">${esc(r.read_taxonomy_assignments||'')}</span></p>`;
- if(r.taxonomy_screen_message)html+=`<p class="taxon-muted"><b>${esc(r.taxonomy_freshness==='FRESH_VSEARCH_RERUN'?'Fresh VSEARCH run: ':'Taxonomy screen: ')}</b>${esc(r.taxonomy_screen_message)}</p>`;
+ if(r.taxonomy_screen_message)html+=`<p class="taxon-muted"><b>${esc(r.taxonomy_freshness==='FRESH_CORE_CLASSIFIER'?'Fresh core classifier run: ':'Taxonomy screen: ')}</b>${esc(r.taxonomy_screen_message)}</p>`;
  if(r.taxonomy_staleness_note)html+=`<p class="taxon-muted">${esc(r.taxonomy_staleness_note)}</p>`;
  if(r.taxonomy_comparison_reason)html+=`<p class="taxon-muted">${esc(r.taxonomy_comparison_reason)}</p>`;
  if(!reads.length){
@@ -673,8 +952,10 @@ function renderResult(r){
  <section class="review-panel">
   <div class="panel-heading"><div><h3>2. Select the assembly or read to retain</h3><p>These candidates are generated from the reads selected above. Assemblies use distinct primers; individual-read fallbacks remain available when no suitable overlap exists.</p></div><span class="small" id="candidateCountSummary">${ranked.length} sequence-bearing candidates</span></div>
   <div class="candidate-grid">${ranked.map((x,i)=>`<article class="candidate-card ${x.IncludesFailedRead==='yes'?'candidate-override':''}"><div class="candidate-top"><b>${esc(x.CandidateID)}</b><span class="candidate-qc ${String(x.QCClass).includes('PASS_HIGH')?'pass':String(x.QCClass).includes('PASS')?'warn':'fail'}">${esc(x.QCClass)}</span></div><div class="candidate-kind">${String(x.ReadIDs||'').split(';').filter(Boolean).length<=1?'INDIVIDUAL READ FALLBACK':'ASSEMBLY CANDIDATE'}<span class="candidate-component-count">${String(x.ReadIDs||'').split(';').filter(Boolean).length} component read(s)</span></div><div class="candidate-length">${x.len.toLocaleString()} <small>bp</small></div><div class="candidate-read-chips">${String(x.ReadIDs||'').split(';').map(id=>id.trim()).filter(Boolean).map(id=>`<span class="candidate-read-chip">${esc(id)}</span>`).join('')||'No component reads recorded'}</div><div class="candidate-meta">Overlap: ${esc(x.OverlapLength||'—')} bp · Identity: ${Number.isFinite(Number(x.OverlapIdentity))?(Number(x.OverlapIdentity)*100).toFixed(2)+'%':'—'} · Ambiguous overlap conflicts: ${esc(x.AmbiguousConflicts||x.Conflicts||'0')}</div>${x.IncludesFailedRead==='yes'?`<div class="override-warning">Includes read(s) failing read-level QC: ${esc(x.ReadQC||'see read QC table')}</div>`:''}<small>${esc(x.Reasons||'No additional QC warnings reported')}</small><button class="candidate-select" data-candidate="${esc(x.CandidateID)}" ${x.Sequence?'':'disabled'}>Select this sequence</button></article>`).join('')||'<p class="muted">No sequence-bearing candidates were generated.</p>'}</div>
-  <div class="selection-footer"><span id="candidateSelectionStatus">No candidate selected for final extraction.</span><button class="secondary" id="assignCandidateTaxonomy" disabled>Assign taxonomy to selected sequence</button><button class="blue" id="downloadSelectedCandidate" disabled>Download selected FASTA</button><button class="secondary" id="downloadSelectedBatch" ${Object.keys(selectedAssemblySequences).length?'':'disabled'}>Download selected isolates FASTA (${Object.keys(selectedAssemblySequences).length})</button></div>
-  <div id="candidateTaxonomyResult" class="candidate-taxonomy-result" aria-live="polite"></div><p class="help">The selected candidate is exported using its exact stored sequence from assembly_candidates.fasta. Taxonomy is screened independently on that exact candidate sequence; component-read assignments are not inherited.</p>
+  <div class="selection-footer"><span id="candidateSelectionStatus">No candidate selected for final extraction.</span><button class="blue" id="downloadSelectedCandidate" disabled>Download selected FASTA</button><button class="secondary" id="downloadSelectedBatch" ${Object.keys(selectedAssemblySequences).length?'':'disabled'}>Download selected isolates FASTA (${Object.keys(selectedAssemblySequences).length})</button></div>
+  <div class="selection-footer" style="align-items:flex-end"><label class="small" style="min-width:160px">Reviewer <input id="manualSequenceReviewer" type="text" placeholder="Name or initials"></label><label class="small" style="flex:1;min-width:220px">Acceptance rationale <input id="manualSequenceNotes" type="text" placeholder="Why is this sequence suitable for inclusion?"></label><button class="green" id="acceptSelectedSequence" disabled>Accept selected sequence for cohort</button></div>
+  <div id="manualSequenceAcceptanceStatus" class="candidate-taxonomy-result" aria-live="polite"></div>
+  <p class="help">The selected candidate is retained using its exact stored sequence from assembly_candidates.fasta. Taxonomy is deferred and all accepted candidates are classified together during Rebuild Final Cohort Outputs.</p>
  </section>
 
  <details class="diagnostics"><summary>Read overlaps and assembly diagnostics (${r.overlap_candidates?.length||0} pairs)</summary><div class="readscroll"><table class="reads qualityreads"><thead><tr><th>Read A</th><th>Read B</th><th>Overlap</th><th>Identity</th><th>Outcome</th><th>Reason</th></tr></thead><tbody>${(r.overlap_candidates||[]).map(x=>`<tr><td>${esc(x.ReadA)}</td><td>${esc(x.ReadB)}</td><td>${esc(x.OverlapLength)} bp</td><td>${(Number(x.Identity)*100).toFixed(2)}%</td><td>${String(x.Accepted).toLowerCase()==='yes'?'Accepted':'Rejected'}</td><td>${esc(x.Reason)}</td></tr>`).join('')}</tbody></table></div></details>
@@ -740,8 +1021,8 @@ function renderResult(r){
       selectedCandidate=null;
       selectedStatus.textContent='Read selection changed; select a compatible sequence again.';
       selectedDownload.disabled=true;
-      $('#assignCandidateTaxonomy').disabled=true;
-      $('#candidateTaxonomyResult').innerHTML='';
+
+
       grid?.querySelectorAll('.candidate-card').forEach(card=>card.classList.remove('chosen'));
     }
     // The preview is always derived from the current selection. It is not a
@@ -777,7 +1058,7 @@ function renderResult(r){
       const aln=$('#readAlignment'); if(aln)aln.innerHTML='';
       const trace=$('#traceReviewContent'); if(trace)trace.innerHTML='<p class="trace-note">No compatible candidate is available for chromatogram projection.</p>';
       const tracePosition=$('#tracePositionLabel'); if(tracePosition)tracePosition.textContent='No active candidate';
-      selectedCandidate=null; selectedDownload.disabled=true; $('#assignCandidateTaxonomy').disabled=true; $('#candidateTaxonomyResult').innerHTML='';
+      selectedCandidate=null; selectedDownload.disabled=true;
       const status=$('#alignmentStatus'); if(status)status.textContent='No compatible assembly candidate. Review the selected reads and overlap diagnostics.';
       const inspector=$('#baseInspector'); if(inspector)inspector.textContent='No candidate sequence is currently available.';
       const metricValues=document.querySelectorAll('.review-metrics > div > b');
@@ -799,8 +1080,8 @@ function renderResult(r){
       if(reviewRow){reviewRow.selected_candidate_id='';reviewRow.selected_candidate_type='';reviewRow.selected_candidate_length='';reviewRow.selected_candidate_source='';renderCohortReviewRows();}
     }
     selectedDownload.disabled=true;
-    $('#assignCandidateTaxonomy').disabled=true;
-    $('#candidateTaxonomyResult').innerHTML='';
+
+
     selectedStatus.textContent='Read selection changed; review the updated candidates and select one to retain.';
     if(input.checked){
       selectedReadByPrimer.set(primer,input.value);
@@ -890,26 +1171,39 @@ function renderResult(r){
        btn.closest('.candidate-card')?.classList.add('chosen');
        selectedStatus.textContent=`Selected ${candidate.CandidateID} · ${candidate.len.toLocaleString()} bp · ${candidate.QCClass}`;
        selectedDownload.disabled=false;
-       $('#assignCandidateTaxonomy').disabled=false;
-       $('#candidateTaxonomyResult').innerHTML='';
+
+
+       const existingManual=(studioState?.manual_sequence_selections||[]).find(x=>x.sequence_id===r.sequence_id);
+       if(existingManual){
+         const sameCandidate=String(existingManual.candidate_id||'')===String(candidate.CandidateID||'');
+         $('#manualSequenceAcceptanceStatus').innerHTML=`<p>${sameCandidate?'This exact candidate is already accepted for the current cohort.':'A different candidate is already accepted for this isolate.'} Current choice: <b>${esc(existingManual.candidate_id||'')}</b> · ${esc(existingManual.sequence_length||'')} bp · reviewer ${esc(existingManual.reviewer||'—')} · ${esc(existingManual.accepted_at||'')}. Accepting this candidate will replace the current choice and retain the decision in the history file.</p>`;
+       }else $('#manualSequenceAcceptanceStatus').innerHTML='';
+       $('#acceptSelectedSequence').disabled=!studioState?.latest_batch_available;
      }catch(error){
        selectedStatus.textContent=`Candidate selection failed: ${error?.message||String(error)}`;
        console.error('Sanger Studio candidate selection failed',error);
      }
    });
  }
- const assignTaxonomyButton=$('#assignCandidateTaxonomy');
- assignTaxonomyButton.onclick=async()=>{
-   if(!selectedCandidate)return;
-   const host=$('#candidateTaxonomyResult');
-   assignTaxonomyButton.disabled=true; assignTaxonomyButton.textContent='Assigning taxonomy…';
-   host.innerHTML='<p class="taxon-muted">Running VSEARCH against the configured reference using the exact selected candidate sequence…</p>';
-   try{
-     const result=await api('/api/assign-candidate-taxonomy',{sequence_id:r.sequence_id,candidate_id:selectedCandidate.CandidateID});
-     const hits=(result.hits||[]).slice(0,20);
-     host.innerHTML=`<h4>Taxonomy assigned to selected ${result.candidate_type==='INDIVIDUAL_READ'?'individual read':'assembly'}</h4><p><b>Assignment:</b> ${esc(result.taxonomy||'NA')} · <b>Rank:</b> ${esc(result.assigned_rank||'NA')} · <b>Status:</b> ${esc(result.status||'UNKNOWN')}</p><p><b>Best hit:</b> ${esc(result.best_hit||'—')} · <b>Identity:</b> ${result.best_identity==null?'—':Number(result.best_identity).toFixed(3)+'%'} · <b>Query coverage:</b> ${result.best_query_coverage==null?'—':Number(result.best_query_coverage).toFixed(2)+'%'} · <b>Target coverage:</b> ${result.best_target_coverage==null?'—':Number(result.best_target_coverage).toFixed(2)+'%'}</p><p><b>Qualified hits:</b> ${esc(result.qualified_hit_count)} · <b>Near-best hits:</b> ${esc(result.near_best_hit_count)} · <b>Support:</b> ${esc(result.support||'—')}</p><details><summary>Candidate reference hits (${hits.length}${(result.hits||[]).length>20?' shown of '+result.hits.length:''})</summary><div class="readscroll"><table class="reads qualityreads"><thead><tr><th>Reference</th><th>Taxonomy</th><th>Identity</th><th>Query coverage</th><th>Target coverage</th><th>Qualified</th><th>Near-best</th></tr></thead><tbody>${hits.map(h=>`<tr><td>${esc(h.TargetID)}</td><td>${esc(h.Taxonomy||'—')}</td><td>${esc(h.Identity)}%</td><td>${esc(h.QueryCoverage)}%</td><td>${esc(h.TargetCoverage)}%</td><td>${esc(h.Qualified)}</td><td>${esc(h.NearBest)}</td></tr>`).join('')||'<tr><td colspan="7">No reference hits.</td></tr>'}</tbody></table></div></details><p class="taxon-muted">This assignment applies to ${esc(result.candidate_id)} (${esc(result.sequence_length)} bp), not automatically to its component reads or the isolate as a whole.</p>`;
-   }catch(error){host.innerHTML=`<p class="error">Candidate taxonomy assignment failed: ${esc(error.message)}</p>`;}
-   finally{assignTaxonomyButton.disabled=!selectedCandidate;assignTaxonomyButton.textContent='Assign taxonomy to selected sequence';}
+ const acceptSequenceButton=$('#acceptSelectedSequence');
+ acceptSequenceButton.onclick=async()=>{
+  if(!selectedCandidate)return;
+  const reviewer=$('#manualSequenceReviewer').value.trim();
+  const notes=$('#manualSequenceNotes').value.trim();
+  const host=$('#manualSequenceAcceptanceStatus');
+  if(!reviewer){host.innerHTML='<p class="error">Enter reviewer name or initials before accepting a sequence.</p>';return;}
+  if(!notes){host.innerHTML='<p class="error">Enter a short rationale for accepting this sequence.</p>';return;}
+  acceptSequenceButton.disabled=true;acceptSequenceButton.textContent='Saving acceptance…';
+  host.innerHTML='<p class="taxon-muted">Saving the exact selected sequence and its provenance…</p>';
+  try{
+   const result=await api('/api/accept-sequence-candidate',{sequence_id:r.sequence_id,candidate_id:selectedCandidate.CandidateID,reviewer,notes});
+   host.innerHTML=`<h4>Sequence accepted for cohort output</h4><p><b>${esc(result.sequence_id)}</b> · ${esc(result.sequence_type)} · ${esc(result.sequence_length)} bp · ${esc(result.candidate_qc_class||'QC not recorded')}</p><p><b>Original assembly status:</b> ${esc(result.original_assembly_status)} (unchanged)</p><p><b>Candidate taxonomy:</b> ${esc(result.taxonomy_status||'PENDING_BATCH_CLASSIFICATION')} — deferred until Rebuild Final Cohort Outputs.</p><p>Saved with reviewer <b>${esc(reviewer)}</b>. ${esc(result.manual_sequence_selection_count)} manual sequence selection(s) are currently recorded. Use <b>Rebuild Final Cohort Outputs</b> in the left panel to generate the combined FASTA and updated report.</p>${result.taxonomy_error?`<p class="taxon-muted">Taxonomy note: ${esc(result.taxonomy_error)}</p>`:''}`;
+   studioState.manual_sequence_selection_count=result.manual_sequence_selection_count;
+   studioState.manual_sequence_selections=(studioState.manual_sequence_selections||[]).filter(x=>x.sequence_id!==result.sequence_id);
+   studioState.manual_sequence_selections.push({sequence_id:result.sequence_id,batch_name:result.batch_name,candidate_id:result.candidate_id,sequence_type:result.sequence_type,sequence_length:String(result.sequence_length),candidate_qc_class:result.candidate_qc_class,original_assembly_status:result.original_assembly_status,selected_read_ids:result.selected_read_ids,selected_primers:result.selected_primers,reviewer:result.reviewer,accepted_at:result.accepted_at,notes:result.notes});
+   $('#rebuildFinalCohortBtn').disabled=false;
+  }catch(error){host.innerHTML=`<p class="error">Could not accept this candidate: ${esc(error.message)}</p>`;}
+  finally{acceptSequenceButton.disabled=!selectedCandidate||!studioState?.latest_batch_available;acceptSequenceButton.textContent='Accept selected sequence for cohort';}
  };
  selectedDownload.onclick=()=>{if(!selectedCandidate)return;const name=`${r.sequence_id}|${selectedCandidate.CandidateID}|${selectedCandidate.QCClass}`;dl(`${r.sequence_id}_${selectedCandidate.CandidateID}.fasta`,`>${name}\n${(selectedCandidate.Sequence.match(/.{1,70}/g)||[]).join('\n')}\n`,'text/x-fasta');selectedAssemblySequences[r.sequence_id]={candidate:selectedCandidate,sequence:selectedCandidate.Sequence};$('#downloadSelectedBatch').disabled=false;$('#downloadSelectedBatch').textContent=`Download selected isolates FASTA (${Object.keys(selectedAssemblySequences).length})`;};
  $('#downloadSelectedBatch').onclick=()=>{const records=Object.entries(selectedAssemblySequences).map(([id,v])=>`>${id}|${v.candidate.CandidateID}|${v.candidate.QCClass}\n${(v.sequence.match(/.{1,70}/g)||[]).join('\n')}`).join('\n');if(records)dl('SangerStudio_selected_assemblies.fasta',records+'\n','text/x-fasta');};
@@ -1216,7 +1510,7 @@ function renderResult(r){
  let review=r.qc_class==='PASS_WITH_WARNINGS'&&r.recommendation==='MANUAL_REVIEW';$('#reviewBox').classList.toggle('hidden',!review);$('#reviewStatus').textContent='';if(!review&&r.qc_class==='FAIL_QC')$('#why').innerHTML+=`<br><br><b>This marker failed automated QC.</b> Its eligibility for any exception decision is controlled by the attached cohort review template; inspect the sequence evidence and use the cohort review panel where appropriate.`;$('#results').scrollIntoView({behavior:'smooth',block:'start'})
 }
 async function saveReview(decision){if(!lastInspection)return;try{let r=await api('/api/review',{sequence_id:lastInspection.sequence_id,decision,reviewer:$('#reviewer').value,notes:$('#reviewNotes').value});$('#reviewStatus').textContent=`Saved ${decision} decision to ${r.path}`;$('#reviewFile').href='/artifact?path=marker_review_decisions.tsv'}catch(e){$('#reviewStatus').textContent=e.message;$('#reviewStatus').className='error'}}
-async function init(){try{studioState=await api('/api/state');$('#outputBadge').textContent='Output: '+studioState.out;$('#outputPath').textContent=studioState.out;$('#mapPath').value=studioState.map_path||'';$('#screenRefPath').value=studioState.screen_ref||'';$('#screenTaxaPath').value=studioState.screen_taxa||'';updateTaxonomyScreenStatus(studioState.taxonomy_screen_enabled?'Reference available for optional VSEARCH re-screening.':'No reference configured for optional re-screening.');renderOnboardingTaxonomyState(studioState.onboarding_taxonomy);renderSettings();renderSamples();$('#sequenceType').onchange=applySequenceProfile;applySequenceProfile();$('#chooseInputFolderBtn').onclick=chooseInputFolder;$('#chooseMapBtn').onclick=chooseMap;$('#chooseReadsBtn').onclick=chooseReads;$('#uploadZipBtn').onclick=()=>$('#ab1ZipInput').click();$('#ab1ZipInput').onchange=e=>uploadAb1Zip(e.target.files&&e.target.files[0]);$('#browserReadsInput').onchange=e=>handleBrowserUpload('reads',e.target);$('#browserFolderInput').onchange=e=>handleBrowserUpload('folder',e.target);$('#browserMapInput').onchange=e=>handleBrowserUpload('map',e.target);$('#browserReviewInput').onchange=e=>handleBrowserUpload('review',e.target);$('#browserTaxRefInput').onchange=e=>handleBrowserUpload('taxonomy_ref',e.target);$('#browserTaxTableInput').onchange=e=>handleBrowserUpload('taxonomy_taxa',e.target);$('#chooseOutputBtn').onclick=chooseOutput;$('#shutdownBtn').onclick=shutdownStudio;$('#chooseTaxonomyRefBtn').onclick=chooseTaxonomyRef;$('#chooseTaxonomyTableBtn').onclick=chooseTaxonomyTable;$('#applyTaxonomySettingsBtn').onclick=applyTaxonomySettings;$('#rerunTaxonomyCheck').onchange=()=>updateTaxonomyScreenStatus($('#rerunTaxonomyCheck').checked?'Fresh VSEARCH will run on the current trimmed reads during the next inspection.':'Off: use pre-screened onboarding taxonomy where available.');$('#attachReviewBtn').onclick=attachReview;$('#loadMap').onclick=()=>loadMap($('#mapPath').value);$('#sampleSearch').oninput=renderSamples;$('#runBtn').onclick=inspect;$('#runBtnSidebar').onclick=inspect;$('#processAllBtn').onclick=processAll;$('#resetSettings').onclick=renderSettings;$('#approveBtn').onclick=()=>saveReview('approve');$('#rejectBtn').onclick=()=>saveReview('reject');$('#cohortReviewSearch').oninput=renderCohortReviewRows;$('#cohortReviewFilter').onchange=renderCohortReviewRows;$('#cohortReviewRows').addEventListener('change',e=>{let tr=e.target.closest('tr[data-seq]');if(!tr||!cohortReview)return;let record=cohortReview.rows.find(r=>r.sequence_id===tr.dataset.seq);if(!record)return;if(e.target.classList.contains('cohortDecision')){record.decision=e.target.value;let n=cohortReview.rows.filter(r=>String(r.decision||'').trim()).length;$('#cohortReviewPill').textContent=`${n}/${cohortReview.total} decided`}if(e.target.classList.contains('cohortNotes'))record.notes=e.target.value;if(e.target.classList.contains('fallbackReadChoice')){record.selected_read_id=e.target.value;record.read_selection_source=e.target.value&&e.target.value!==record.recommended_read_id?'MANUAL':'AUTO_LONGEST_USABLE_READ';}});$('#cohortReviewRows').addEventListener('input',e=>{if(!e.target.classList.contains('cohortNotes')||!cohortReview)return;let tr=e.target.closest('tr[data-seq]'),record=cohortReview.rows.find(r=>r.sequence_id===tr?.dataset.seq);if(record)record.notes=e.target.value});$('#cohortReviewRows').addEventListener('click',e=>{let b=e.target.closest('[data-review-inspect]');if(!b)return;let id=b.dataset.reviewInspect;if((studioState.samples||[]).some(s=>s.sequence_id===id)){selectSample(id);$('#sampleHeading').scrollIntoView({behavior:'smooth',block:'start'})}else{setStatus($('#cohortReviewSaveStatus'),`${id} is not present in the currently loaded raw-read map. Attach the relevant partner sample map to inspect its chromatograms.`,true)}});$('#saveCohortReviewBtn').onclick=saveCohortReview;if(studioState.marker_review)renderCohortReview(studioState.marker_review);if(studioState.samples?.length){$('#mapStatus').textContent=studioState.onboarding_taxonomy?.loaded?studioState.onboarding_taxonomy.message:`Loaded ${studioState.samples.length} isolate(s) from the startup state.`;selectSample(studioState.samples[0].sequence_id)}}catch(e){$('#outputBadge').textContent='Studio connection failed';$('#mapStatus').textContent=e.message}}
+async function init(){try{studioState=await api('/api/state');if((studioState.latest_batch_sample_review_statuses||[]).length){$('#sampleSearch').value='';$('#sampleStatusFilter').value='all';}$('#outputBadge').textContent='Output: '+studioState.out;$('#outputPath').textContent=studioState.out;$('#mapPath').value=studioState.map_path||'';$('#screenRefPath').value=studioState.screen_ref||'';$('#screenTaxaPath').value=studioState.screen_taxa||'';$('#taxonomyDatabaseName').value=(studioState.taxonomy_databases||[]).find(d=>d.primary)?.name||(studioState.taxonomy_databases||[])[0]?.name||'';renderTaxonomyDatabaseList();updateTaxonomyEditorState();updateTaxonomyScreenStatus(studioState.taxonomy_screen_enabled?'Selected databases will be used for final-consensus taxonomy; optional read-level re-screening is available.':'No taxonomy reference was found in the project configuration; add or select at least one database before Process All.');renderOnboardingTaxonomyState(studioState.onboarding_taxonomy);renderSettings();renderSamples();$('#sequenceType').onchange=applySequenceProfile;applySequenceProfile();$('#chooseInputFolderBtn').onclick=chooseInputFolder;$('#chooseMapBtn').onclick=chooseMap;$('#chooseReadsBtn').onclick=chooseReads;$('#uploadZipBtn').onclick=()=>$('#ab1ZipInput').click();$('#ab1ZipInput').onchange=e=>uploadAb1Zip(e.target.files&&e.target.files[0]);$('#browserReadsInput').onchange=e=>handleBrowserUpload('reads',e.target);$('#browserFolderInput').onchange=e=>handleBrowserUpload('folder',e.target);$('#browserMapInput').onchange=e=>handleBrowserUpload('map',e.target);$('#choosePrimerWorkbookBtn').onclick=()=>$('#browserPrimerWorkbookInput').click();$('#browserPrimerWorkbookInput').onchange=e=>handleBrowserUpload('primer_workbook',e.target);$('#browserReviewInput').onchange=e=>handleBrowserUpload('review',e.target);$('#browserTaxRefInput').onchange=e=>handleBrowserUpload('taxonomy_ref',e.target);$('#browserTaxTableInput').onchange=e=>handleBrowserUpload('taxonomy_taxa',e.target);$('#chooseOutputBtn').onclick=chooseOutput;$('#shutdownBtn').onclick=shutdownStudio;$('#chooseTaxonomyRefBtn').onclick=chooseTaxonomyRef;$('#chooseTaxonomyTableBtn').onclick=chooseTaxonomyTable;$('#applyTaxonomySettingsBtn').onclick=applyTaxonomySettings;['taxonomyDatabaseName','screenRefPath','screenTaxaPath'].forEach(id=>{$('#'+id).addEventListener('input',updateTaxonomyEditorState);$('#'+id).addEventListener('change',updateTaxonomyEditorState)});$('#taxonomyDatabaseList').addEventListener('change',e=>{if(e.target.matches('[data-tax-enabled],[data-tax-primary]'))persistTaxonomyDatabaseSelection()});$('#taxonomyDatabaseList').addEventListener('click',async e=>{const button=e.target.closest('[data-tax-remove]');if(!button)return;const name=button.dataset.taxRemove;const next=(studioState.taxonomy_databases||[]).filter(db=>db.name!==name);try{const result=await api('/api/set-taxonomy-databases',{taxonomy_databases:next});Object.assign(studioState,result);renderTaxonomyDatabaseList();updateTaxonomyScreenStatus(`Removed ${name}.`)}catch(error){setStatus($('#taxScreenStatus'),error.message,true)}});$('#rerunTaxonomyCheck').onchange=()=>updateTaxonomyScreenStatus($('#rerunTaxonomyCheck').checked?'The next Process All run will additionally screen all trimmed primer reads against the selected databases. Individual inspections remain QC-only.':'Optional primer-read screening is off; Process All will still classify assembled consensuses and final cohort rebuilds will batch accepted manual candidates.');$('#attachReviewBtn').onclick=attachReview;$('#loadMap').onclick=()=>loadMap($('#mapPath').value);$('#sampleSearch').oninput=renderSamples;$('#sampleStatusFilter').onchange=renderSamples;$('#runBtn').onclick=inspect;$('#runBtnSidebar').onclick=inspect;$('#processAllBtn').onclick=processAll;$('#rebuildFinalCohortBtn').onclick=rebuildFinalCohortOutputs;$('#rebuildFinalCohortBtn').disabled=!studioState.latest_batch_available;if(studioState.latest_batch_available){$('#rebuildFinalCohortStatus').textContent=`Saved Process All batch ${studioState.latest_batch_name||''} is available for manual sequence review and output rebuilding.`;}$('#resetSettings').onclick=renderSettings;$('#approveBtn').onclick=()=>saveReview('approve');$('#rejectBtn').onclick=()=>saveReview('reject');$('#cohortReviewSearch').oninput=renderCohortReviewRows;$('#cohortReviewFilter').onchange=renderCohortReviewRows;$('#cohortReviewRows').addEventListener('change',e=>{let tr=e.target.closest('tr[data-seq]');if(!tr||!cohortReview)return;let record=cohortReview.rows.find(r=>r.sequence_id===tr.dataset.seq);if(!record)return;if(e.target.classList.contains('cohortDecision')){record.decision=e.target.value;let n=cohortReview.rows.filter(r=>String(r.decision||'').trim()).length;$('#cohortReviewPill').textContent=`${n}/${cohortReview.total} decided`}if(e.target.classList.contains('cohortNotes'))record.notes=e.target.value;if(e.target.classList.contains('fallbackReadChoice')){record.selected_read_id=e.target.value;record.read_selection_source=e.target.value&&e.target.value!==record.recommended_read_id?'MANUAL':'AUTO_LONGEST_USABLE_READ';}});$('#cohortReviewRows').addEventListener('input',e=>{if(!e.target.classList.contains('cohortNotes')||!cohortReview)return;let tr=e.target.closest('tr[data-seq]'),record=cohortReview.rows.find(r=>r.sequence_id===tr?.dataset.seq);if(record)record.notes=e.target.value});$('#cohortReviewRows').addEventListener('click',e=>{let b=e.target.closest('[data-review-inspect]');if(!b)return;let id=b.dataset.reviewInspect;if((studioState.samples||[]).some(s=>s.sequence_id===id)){selectSample(id);$('#sampleHeading').scrollIntoView({behavior:'smooth',block:'start'})}else{setStatus($('#cohortReviewSaveStatus'),`${id} is not present in the currently loaded raw-read map. Attach the relevant partner sample map to inspect its chromatograms.`,true)}});$('#saveCohortReviewBtn').onclick=saveCohortReview;if(studioState.marker_review)renderCohortReview(studioState.marker_review);if(studioState.samples?.length){$('#mapStatus').textContent=studioState.onboarding_taxonomy?.loaded?studioState.onboarding_taxonomy.message:`Loaded ${studioState.samples.length} isolate(s) from the startup state.`;selectSample(studioState.samples[0].sequence_id)}}catch(e){$('#outputBadge').textContent='Studio connection failed';$('#mapStatus').textContent=e.message}}
 init();
 </script>
 </body>

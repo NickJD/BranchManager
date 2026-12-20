@@ -140,7 +140,7 @@ class TestOnboardingReuse:
             assert loaded['taxonomy_hit_count'] == 2
             assert loaded['mapped_read_count'] == 2
             assert loaded['isolate_count'] == 1
-            assert studio.map_path == root / '01_onboarding' / 'normalised_read_map.tsv'
+            assert studio.map_path.resolve() == (root / '01_onboarding' / 'normalised_read_map.tsv').resolve()
             assert studio.pre_screen_taxonomy_by_isolate['QUB_0289']['TaxonomyConcordance'] == 'CONCORDANT'
 
             inspection = {

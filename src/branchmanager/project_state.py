@@ -518,6 +518,19 @@ def import_maldi_identifications(
     def norm(value):
         return str(value or '').strip().casefold()
 
+    unresolved_partner_values = {'', 'unknown', 'unspecified', 'unassigned', 'n/a', 'na', 'none'}
+
+    def partner_is_unresolved(canonical_id: str, metadata: dict | None) -> bool:
+        metadata = metadata or {}
+        partner = norm(metadata.get('partner_id'))
+        if partner in unresolved_partner_values:
+            return True
+        # Older genome imports incorrectly used the canonical isolate ID as a
+        # fallback partner ID. Recognise that legacy placeholder only when the
+        # same metadata explicitly records a genome-backed isolate.
+        project_metadata = metadata.get('project_metadata') or {}
+        return bool(project_metadata.get('genome_available')) and partner == norm(canonical_id)
+
     own_id_index: dict[str, list[tuple[str, str]]] = {}
     for canonical_id, metadata in existing_metadata.items():
         project_metadata = metadata.get('project_metadata') or {}
@@ -597,8 +610,10 @@ def import_maldi_identifications(
             continue
 
         if canonical_id in known:
-            existing_partner = str(existing_metadata.get(canonical_id, {}).get('partner_id') or '')
-            if existing_partner and norm(existing_partner) != norm(partner_id):
+            existing_meta_row = existing_metadata.get(canonical_id, {})
+            existing_partner = str(existing_meta_row.get('partner_id') or '')
+            unresolved_existing_partner = partner_is_unresolved(canonical_id, existing_meta_row)
+            if existing_partner and not unresolved_existing_partner and norm(existing_partner) != norm(partner_id):
                 results.append({'line': line_number, 'sequence_id': canonical_id, 'source_sequence_id': source_identifier,
                                 'result': 'REJECTED', 'detail': f'canonical isolate belongs to partner {existing_partner!r}, not {partner_id!r}'})
                 continue
@@ -636,13 +651,24 @@ def import_maldi_identifications(
                 metadata_rows.append(metadata)
                 metadata_ids_added.add(canonical_id)
             status_rows.append(canonical_id)
-        elif canonical_id not in existing_metadata and canonical_id not in metadata_ids_added:
+        elif canonical_id not in metadata_ids_added and (
+            canonical_id not in existing_metadata
+            or partner_is_unresolved(canonical_id, existing_metadata.get(canonical_id))
+        ):
+            previous_metadata = existing_metadata.get(canonical_id, {})
+            resolved_project_metadata = dict(previous_metadata.get('project_metadata') or {})
+            resolved_project_metadata.update(project_metadata)
+            resolved_project_metadata['partner_id_resolution'] = 'MALDI_CONFIRMED_PARTNER'
             metadata_rows.append({
-                'id': canonical_id, 'partner_id': partner_id, 'dataset': existing_datasets.get(canonical_id) or dataset,
-                'selected_for_sequencing': False, 'selected_for_wgs': False,
-                'source_id': source_identifier, 'source_file': str(Path(path).resolve()),
-                'raw_selected_value': 'no', 'raw_commitment_value': 'no',
-                'project_metadata': project_metadata,
+                'id': canonical_id, 'partner_id': partner_id,
+                'dataset': previous_metadata.get('dataset') or existing_datasets.get(canonical_id) or dataset,
+                'selected_for_sequencing': bool(previous_metadata.get('selected_for_sequencing')),
+                'selected_for_wgs': bool(previous_metadata.get('selected_for_wgs')),
+                'source_id': previous_metadata.get('source_id') or source_identifier,
+                'source_file': previous_metadata.get('source_file') or str(Path(path).resolve()),
+                'raw_selected_value': previous_metadata.get('raw_selected_value') or 'no',
+                'raw_commitment_value': previous_metadata.get('raw_commitment_value') or 'no',
+                'project_metadata': resolved_project_metadata,
             })
             metadata_ids_added.add(canonical_id)
 

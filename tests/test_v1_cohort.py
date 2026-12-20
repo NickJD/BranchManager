@@ -38,7 +38,7 @@ def _cohort(tmp_path):
         {'SequenceID': 'P2', 'QCClass': 'FAIL_QC', 'Recommendation': 'RESEQUENCE', 'Reasons': 'low_quality'},
     ])
     _tsv(inputs / 'maldi.tsv', [{'sequence_id': 'M1', 'partner_id': 'PM', 'taxon_name': 'Bacillus subtilis',
-                                 'taxonomic_rank': 'species'}])
+                                 'taxonomic_rank': 'species', 'create_new_isolate': 'yes'}])
     (tmp_path / 'cohort.tsv').write_text(
         'partner_id\tdataset\tinput_type\tmarker_fasta\tmarker_qc\tmaldi_file\n'
         'PA\tPartnerA\tpartner_fasta\tin/p.fasta\tin/p_qc.tsv\t\n'

@@ -2001,6 +2001,8 @@ def main(argv=None):
             cmd_add_external_genomes(args)
         elif args.command == 'add-maldi-identifications':
             cmd_add_maldi_identifications(args)
+        elif args.command == 'import-maldi-spectra':
+            cmd_import_maldi_spectra(args)
         elif args.command == 'marker-evidence-migrate':
             cmd_marker_evidence_migrate(args)
         elif args.command == 'register-marker-evidence':

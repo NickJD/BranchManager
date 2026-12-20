@@ -2253,7 +2253,7 @@ class OutputHelperTests(unittest.TestCase):
             _write_minimal_ab1(forward, forward_seq, [5] * 4 + [35] * 20 + [5] * 4)
             _write_minimal_ab1(reverse, reverse_seq, [5] * 4 + [35] * 20 + [5] * 4)
             ref_fasta = tmp / 'gtdb.fasta'
-            ref_fasta.write_text('>REF d__Bacteria;f__Prevotellaceae;g__Prevotella\nACGT\n')
+            ref_fasta.write_text('>REF1 d__Bacteria;f__Prevotellaceae;g__Prevotella\nACGT\n>REF2 d__Bacteria;f__Bacillaceae;g__Bacillus\nACGT\n')
             sample_map = tmp / 'sample_reads.tsv'
             sample_map.write_text(
                 'isolate_id\t27F\t907R\n'
@@ -2276,22 +2276,51 @@ class OutputHelperTests(unittest.TestCase):
                 )
                 return str(path)
 
+            def fake_run_all_classifications(input_fasta, outdir, *, primary_name, **_kwargs):
+                query_ids = [record_id for record_id, _sequence in read_fasta(input_fasta)]
+                lineages = (
+                    'd__Bacteria;f__Prevotellaceae;g__Prevotella;s__Prevotella ruminicola',
+                    'd__Bacteria;f__Bacillaceae;g__Bacillus;s__Bacillus subtilis',
+                )
+                results = {}
+                for index, read_id in enumerate(query_ids):
+                    lineage = lineages[min(index, len(lineages) - 1)]
+                    rank = 's' if ';s__' in lineage else 'g'
+                    results[read_id] = (
+                        f'REF{index + 1}', 99.0, lineage, None, 100.0, 100.0,
+                        4, 4, 4, 0, 0, 'PROVISIONAL', 100.0, 100.0,
+                        rank, 'PRIMARY', 1, 'HIGH', 'MODERATE',
+                        'Mocked core classifier assignment.',
+                    )
+                output = Path(outdir)
+                output.mkdir(parents=True, exist_ok=True)
+                support = output / f'classification_supporting_hits_{primary_name}.tsv'
+                with support.open('w', newline='', encoding='utf-8') as handle:
+                    writer = csv.DictWriter(
+                        handle,
+                        fieldnames=[
+                            'Query', 'Target', 'Identity', 'QueryCoverage',
+                            'TargetCoverage', 'AlignmentLength', 'EvidenceTier',
+                            'NearBest', 'Taxonomy',
+                        ],
+                        delimiter='\t',
+                    )
+                    writer.writeheader()
+                    for read_id, result in results.items():
+                        writer.writerow({
+                            'Query': read_id, 'Target': result[0], 'Identity': result[1],
+                            'QueryCoverage': 100.0, 'TargetCoverage': 100.0,
+                            'AlignmentLength': 4, 'EvidenceTier': 'PRIMARY',
+                            'NearBest': 'YES', 'Taxonomy': result[2],
+                        })
+                report = output / f'final_taxonomic_assignments_{primary_name}.tsv'
+                report.write_text('sequence_id\tdatabase\ttaxonomy\n', encoding='utf-8')
+                return str(report), {primary_name: results}
+
             with mock.patch(
-                'branchmanager.pipeline.classify.run_classification',
-                side_effect=fake_classification,
-            ), mock.patch('branchmanager.pipeline.paper_trail.subprocess.run') as vsearch_mock:
-                def fake_vsearch(command, **kwargs):
-                    if not isinstance(command, list) or '--usearch_global' not in command:
-                        return SimpleNamespace(returncode=0, stdout='vsearch v2.22', stderr='')
-                    userout = Path(command[command.index('--userout') + 1])
-                    query_ids = [rid for rid, _ in read_fasta(command[2])]
-                    refs = ['REF1', 'REF2']
-                    userout.write_text(''.join(
-                        f'{qid}\t{ref}\t99.0\t4\t0\t0\t1\t4\t1\t4\t4\t4\t100\t100\n'
-                        for qid in query_ids for ref in refs
-                    ))
-                    return SimpleNamespace(returncode=0, stdout='', stderr='')
-                vsearch_mock.side_effect = fake_vsearch
+                'branchmanager.pipeline.classify.run_all_classifications',
+                side_effect=fake_run_all_classifications,
+            ):
                 out = paper_trail_pipeline.run_paper_trail(
                     [], tmp / 'out', sample_map=str(sample_map),
                     min_quality=20, min_length=8, min_overlap=8,
@@ -2304,19 +2333,21 @@ class OutputHelperTests(unittest.TestCase):
                 assembly = next(csv.DictReader(handle, delimiter='\t'))
             self.assertEqual(assembly['QCClass'], 'PASS_WITH_WARNINGS')
             self.assertEqual(assembly['Recommendation'], 'MANUAL_REVIEW')
-            self.assertEqual(assembly['TaxonomyConcordance'], 'INSUFFICIENT_CLASSIFICATION')
-            self.assertEqual(assembly['TaxonomyComparedRank'], 'NA')
-            self.assertEqual(assembly['ReadTaxonomyAssignments'], 'insufficient common-rank assignments')
+            self.assertEqual(assembly['TaxonomyConcordance'], 'POTENTIAL_CONFLICT')
+            self.assertEqual(assembly['TaxonomyComparedRank'], 'genus')
+            self.assertIn('g__Prevotella', assembly['ReadTaxonomyAssignments'])
+            self.assertIn('g__Bacillus', assembly['ReadTaxonomyAssignments'])
             self.assertIn('read_chromatogram_trace_channels_unavailable', assembly['Reasons'])
-            self.assertIn('inspect chromatograms', assembly['SuggestedAction'].lower())
+            self.assertIn('primer_read_taxonomic_conflict_at_genus', assembly['Reasons'])
+            self.assertIn('chromatograms', assembly['SuggestedAction'].lower())
             with open(out['taxonomy_screen_tsv']) as handle:
                 concordance = next(csv.DictReader(handle, delimiter='\t'))
-            self.assertEqual(concordance['ConcordanceStatus'], 'INSUFFICIENT_CLASSIFICATION')
-            self.assertIn('fewer than two primer reads', concordance['Reason'])
+            self.assertEqual(concordance['ConcordanceStatus'], 'POTENTIAL_CONFLICT')
+            self.assertIn('different genus assignments', concordance['Reason'])
             with open(out['marker_review_template_tsv']) as handle:
                 review = next(csv.DictReader(handle, delimiter='\t'))
-            self.assertEqual(review['taxonomy_concordance'], 'INSUFFICIENT_CLASSIFICATION')
-            self.assertEqual(review['read_taxonomy_assignments'], 'insufficient common-rank assignments')
+            self.assertEqual(review['taxonomy_concordance'], 'POTENTIAL_CONFLICT')
+            self.assertIn('g__Prevotella', review['read_taxonomy_assignments'])
 
     def test_primer_read_taxonomy_screen_uses_shared_family_when_genus_resolution_differs(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2334,7 +2365,7 @@ class OutputHelperTests(unittest.TestCase):
             trimmed = tmp / 'trimmed.fasta'
             trimmed.write_text('>R1\nACGT\n>R2\nACGT\n')
             ref_fasta = tmp / 'gtdb.fasta'
-            ref_fasta.write_text('>REF d__Bacteria;f__Prevotellaceae;g__Prevotella\nACGT\n')
+            ref_fasta.write_text('>REF1 d__Bacteria;f__Prevotellaceae;g__Prevotella\nACGT\n>REF2 d__Bacteria;f__Prevotellaceae\nACGT\n')
 
             def fake_classification(_input_fasta, outdir, **_kwargs):
                 path = Path(outdir) / 'taxonomy.tsv'
@@ -2346,32 +2377,61 @@ class OutputHelperTests(unittest.TestCase):
                 )
                 return str(path)
 
+            def fake_run_all_classifications(input_fasta, outdir, *, primary_name, **_kwargs):
+                query_ids = [record_id for record_id, _sequence in read_fasta(input_fasta)]
+                lineage_by_read = {
+                    'R1': 'd__Bacteria;f__Prevotellaceae;g__Prevotella',
+                    'R2': 'd__Bacteria;f__Prevotellaceae',
+                }
+                results = {}
+                for index, read_id in enumerate(query_ids):
+                    lineage = lineage_by_read.get(read_id, 'd__Bacteria;f__Prevotellaceae')
+                    rank = 'g' if ';g__' in lineage else 'f'
+                    results[read_id] = (
+                        f'REF{index + 1}', 99.0, lineage, None, 100.0, 100.0,
+                        4, 4, 4, 0, 0, 'PROVISIONAL', 100.0, 100.0,
+                        rank, 'PRIMARY', 1, 'HIGH', 'MODERATE',
+                        'Mocked core classifier assignment.',
+                    )
+                output = Path(outdir)
+                output.mkdir(parents=True, exist_ok=True)
+                support = output / f'classification_supporting_hits_{primary_name}.tsv'
+                with support.open('w', newline='', encoding='utf-8') as handle:
+                    writer = csv.DictWriter(
+                        handle,
+                        fieldnames=[
+                            'Query', 'Target', 'Identity', 'QueryCoverage',
+                            'TargetCoverage', 'AlignmentLength', 'EvidenceTier',
+                            'NearBest', 'Taxonomy',
+                        ],
+                        delimiter='\t',
+                    )
+                    writer.writeheader()
+                    for read_id, result in results.items():
+                        writer.writerow({
+                            'Query': read_id, 'Target': result[0], 'Identity': result[1],
+                            'QueryCoverage': 100.0, 'TargetCoverage': 100.0,
+                            'AlignmentLength': 4, 'EvidenceTier': 'PRIMARY',
+                            'NearBest': 'YES', 'Taxonomy': result[2],
+                        })
+                report = output / f'final_taxonomic_assignments_{primary_name}.tsv'
+                report.write_text('sequence_id\tdatabase\ttaxonomy\n', encoding='utf-8')
+                return str(report), {primary_name: results}
+
             with mock.patch(
-                'branchmanager.pipeline.classify.run_classification',
-                side_effect=fake_classification,
-            ), mock.patch('branchmanager.pipeline.paper_trail.subprocess.run') as vsearch_mock:
-                def fake_vsearch(command, **kwargs):
-                    if not isinstance(command, list) or '--usearch_global' not in command:
-                        return SimpleNamespace(returncode=0, stdout='vsearch v2.22', stderr='')
-                    userout = Path(command[command.index('--userout') + 1])
-                    query_ids = [rid for rid, _ in read_fasta(command[2])]
-                    refs = ['REF1', 'REF2']
-                    userout.write_text(''.join(
-                        f'{qid}\t{ref}\t99.0\t4\t0\t0\t1\t4\t1\t4\t4\t4\t100\t100\n'
-                        for qid in query_ids for ref in refs
-                    ))
-                    return SimpleNamespace(returncode=0, stdout='', stderr='')
-                vsearch_mock.side_effect = fake_vsearch
+                'branchmanager.pipeline.classify.run_all_classifications',
+                side_effect=fake_run_all_classifications,
+            ):
                 results, report = paper_trail_pipeline._screen_primer_read_taxonomy(
                     reads, trimmed, tmp / 'out', ref_fasta=str(ref_fasta),
                     taxa_tsv=None, threads=1,
                 )
 
             self.assertFalse(results['Iso1']['conflict'])
-            self.assertEqual(results['Iso1']['status'], 'INSUFFICIENT_CLASSIFICATION')
-            self.assertEqual(results['Iso1']['compared_rank'], 'NA')
-            self.assertEqual(results['Iso1']['assignments'], 'insufficient common-rank assignments')
-            self.assertIn('INSUFFICIENT_CLASSIFICATION', Path(report).read_text())
+            self.assertEqual(results['Iso1']['status'], 'CONCORDANT')
+            self.assertEqual(results['Iso1']['compared_rank'], 'family')
+            self.assertEqual(results['Iso1']['assignments'], 'R1=f__Prevotellaceae | R2=f__Prevotellaceae')
+            self.assertIn('CONCORDANT', Path(report).read_text())
 
     def test_paper_trail_sample_map_best_read_selects_highest_quality_read(self):
         with tempfile.TemporaryDirectory() as tmpdir:

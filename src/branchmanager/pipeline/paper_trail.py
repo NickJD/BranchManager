@@ -2635,22 +2635,13 @@ def _write_visual_report_manifest(path: Path, rows: list[dict[str, object]]) -> 
         writer.writerows(rows)
 
 
-# Taxonomic screening policy for independent Sanger primer reads.
-# These are intentionally more stringent than a broad first-pass similarity search.
-TAXONOMY_SCREEN_MIN_IDENTITY = 90.0
-TAXONOMY_SCREEN_MIN_QUERY_COVERAGE = 80.0
-TAXONOMY_SCREEN_MIN_TARGET_COVERAGE = 50.0
-TAXONOMY_SCREEN_NEAR_BEST_IDENTITY_DELTA = 0.5
-# Bounded VSEARCH search settings: retain a useful near-best hit set without
-# scanning every candidate surviving the k-mer prefilter.
-TAXONOMY_SCREEN_MAX_ACCEPTS = 20
-TAXONOMY_SCREEN_MAX_REJECTS = 256  # Avoid premature rejection while retaining a finite search bound.
-TAXONOMY_SCREEN_MAX_HITS = 20
-TAXONOMY_SCREEN_POLICY_VERSION = '2.3'
-
-
 def _taxonomy_lineage_values(taxonomy: str, parse_taxon_string) -> dict[str, str]:
-    """Return populated GTDB-style rank values from a taxonomy lineage."""
+    """Extract populated ranks for Sanger-specific read-to-read QC comparison.
+
+    This helper does not assign taxonomy. Per-read assignments are supplied by
+    the shared core BranchManager classifier; this parser is used only to check
+    whether independently classified primer reads agree for QC reporting.
+    """
     if not taxonomy:
         return {}
     try:
@@ -2663,93 +2654,6 @@ def _taxonomy_lineage_values(taxonomy: str, parse_taxon_string) -> dict[str, str
         if value and value.lower() not in {'na', 'none', 'unclassified', 'unknown'}:
             values[rank] = value
     return values
-
-
-def _lineage_prefix(values: dict[str, str], terminal_rank: str) -> str:
-    """Rebuild a lineage prefix ending at *terminal_rank*."""
-    fields = []
-    for rank in ('d', 'p', 'c', 'o', 'f', 'g', 's', 't'):
-        value = values.get(rank)
-        if value:
-            fields.append(f'{rank}__{value}')
-        if rank == terminal_rank:
-            break
-    return ';'.join(fields)
-
-
-def _resolve_near_best_taxonomy(hits: list[dict], parse_taxon_string) -> dict[str, object]:
-    """Resolve near-best read hits by dominant rank-wise lineage consensus.
-
-    A rank is retained only when >=70% of hits within the near-best identity
-    window support it, it leads the runner-up by >=20 percentage points, and
-    at least three distinct reference accessions support it. Lower ranks are
-    evaluated within the selected parent clade, not against off-clade hits.
-    """
-    if not hits:
-        return {
-            'best_identity': None, 'near_best_hits': [], 'assigned_rank': 'NA',
-            'taxonomy': '', 'status': 'NO_QUALIFYING_HIT', 'conflicts': [],
-            'support_pct': 0.0, 'lead_pct_points': 0.0,
-        }
-
-    best_identity = max(float(hit['identity']) for hit in hits)
-    near_best = [hit for hit in hits if float(hit['identity']) >= best_identity - TAXONOMY_SCREEN_NEAR_BEST_IDENTITY_DELTA]
-    lineages = []
-    for hit in near_best:
-        lineages.append((hit, _taxonomy_lineage_values(str(hit.get('taxonomy') or ''), parse_taxon_string)))
-    rank_order = ('d', 'p', 'c', 'o', 'f', 'g', 's', 't')
-    rank_names = {'d':'domain', 'p':'phylum', 'c':'class', 'o':'order', 'f':'family', 'g':'genus', 's':'species', 't':'strain'}
-    selected: dict[str, str] = {}
-    parent_subset = lineages
-    conflicts = []
-    assigned_rank = 'NA'
-    support_pct = lead_pct_points = 0.0
-    for rank in rank_order:
-        available = [(hit, lineage) for hit, lineage in parent_subset if lineage.get(rank)]
-        if not available:
-            break
-        counts, refs = {}, {}
-        for hit, lineage in available:
-            taxon = lineage[rank]
-            counts[taxon] = counts.get(taxon, 0) + 1
-            refs.setdefault(taxon, set()).add(str(hit.get('target') or ''))
-        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-        winner, winner_count = ordered[0]
-        runner_count = ordered[1][1] if len(ordered) > 1 else 0
-        denominator = len(available)
-        support = winner_count / denominator
-        lead = (winner_count - runner_count) / denominator
-        distinct_refs = len({value for value in refs[winner] if value})
-        if len(ordered) > 1:
-            conflicts.append({
-                'rank': rank_names[rank], 'dominant_taxon': winner,
-                'dominant_support_pct': 100.0 * support,
-                'runner_up_taxon': ordered[1][0],
-                'runner_up_support_pct': 100.0 * runner_count / denominator,
-                'lead_pct_points': 100.0 * lead,
-                'distinct_supporting_references': distinct_refs,
-                'candidate_count': denominator,
-            })
-        if support < 0.70 or lead < 0.20 or distinct_refs < 3:
-            break
-        selected[rank] = winner
-        assigned_rank = rank
-        support_pct, lead_pct_points = 100.0 * support, 100.0 * lead
-        parent_subset = [(hit, lineage) for hit, lineage in available if lineage.get(rank) == winner]
-
-    taxonomy = _lineage_prefix(selected, assigned_rank) if assigned_rank != 'NA' else ''
-    status = 'CONFIDENT' if assigned_rank in {'s', 't'} else ('PROVISIONAL' if assigned_rank not in {'NA', 'd'} else 'UNRESOLVED')
-    if assigned_rank == 'd':
-        status = 'UNRESOLVED'
-    if not any(lineage for _hit, lineage in lineages):
-        status = 'TAXONOMY_UNMAPPED'
-    return {
-        'best_identity': best_identity, 'near_best_hits': near_best,
-        'assigned_rank': assigned_rank, 'taxonomy': taxonomy, 'status': status,
-        'conflicts': conflicts, 'support_pct': support_pct,
-        'lead_pct_points': lead_pct_points,
-    }
-
 
 
 def _compare_primer_read_taxonomy_group(
@@ -2847,286 +2751,265 @@ def _screen_primer_read_taxonomy(
     ref_fasta: Optional[str | Path],
     taxa_tsv: Optional[str | Path],
     threads: int,
+    taxonomy_databases: Optional[list[dict[str, object]]] = None,
 ) -> tuple[dict[str, dict[str, object]], Optional[str]]:
-    """Screen each primer read against multiple near-best taxonomy references.
+    """Classify primer reads with the same core engine used by BranchManager.
 
-    Unlike the general-purpose classifier's single-best-hit mode, this screen
-    retains all VSEARCH hits that pass its similarity criteria, then derives a
-    conservative lowest-common taxonomy across near-best hits. This prevents
-    reference ordering from deciding the reported genus.
+    This function is now an adapter only. Search tiers, hit selection, taxonomy
+    consensus and evidence interpretation all come from
+    ``pipeline.classify.run_all_classifications``. Paper Trail retains its
+    Sanger-specific read-to-read concordance summary for QC, but does not make
+    an independent taxonomic assignment.
     """
-    if not ref_fasta:
+    if taxonomy_databases:
+        databases = [dict(item) for item in taxonomy_databases if item.get('enabled', True)]
+    elif ref_fasta:
+        # Avoid importing a private classifier helper just to create a display
+        # name; the actual classification remains wholly delegated to core.
+        import re as _re
+        name = Path(str(ref_fasta)).stem
+        name = _re.sub(r'_(reps?|ssu_?reps?|16[sS]|rna|nr\d*|seqs?)$', '', name, flags=_re.IGNORECASE)
+        name = _re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_')[:24] or 'primary'
+        databases = [{
+            'name': name,
+            'reference_fasta': str(ref_fasta),
+            'taxonomy_table': str(taxa_tsv or ''),
+            'enabled': True,
+        }]
+    else:
+        return {}, None
+    if not databases:
         return {}, None
 
     from branchmanager.pipeline import classify
     from branchmanager.taxonomy import parse_taxon_string
+    import shutil
 
     screen_dir = outdir / 'read_taxonomy_screen'
     screen_dir.mkdir(parents=True, exist_ok=True)
-    reference_path = classify._ensure_uncompressed(
-        str(ref_fasta), str(screen_dir), out_name='screen_reference.fasta',
-    )
-
-    if taxa_tsv:
-        taxonomy_map = classify._load_taxa_map(str(taxa_tsv))
-        try:
-            warnings = classify.validate_reference_taxonomy_consistency(reference_path, str(taxa_tsv))
-            if warnings:
-                classify.write_reference_taxonomy_warnings(str(screen_dir), warnings)
-        except Exception as exc:
-            logger.warning('[PAPER TRAIL] Could not validate taxonomy/reference consistency: %s', exc)
-    else:
-        taxonomy_map, warnings = classify._load_taxa_map_from_reference_fasta(reference_path)
-        if warnings:
-            classify.write_reference_taxonomy_warnings(str(screen_dir), warnings)
-
-    safe_query, query_id_map = classify._vsearch_safe_query(str(trimmed_fasta), str(screen_dir))
-    matches_path = screen_dir / 'matches.tsv'
-    command = [
-        'vsearch', '--usearch_global', str(safe_query),
-        '--db', str(reference_path),
-        '--id', f'{TAXONOMY_SCREEN_MIN_IDENTITY / 100.0:.4f}',
-        '--strand', 'both',
-        '--userout', str(matches_path),
-        '--userfields', classify.VSEARCH_USERFIELDS,
-        # Bound the search to avoid the very large runtime/output of an
-        # effectively unbounded multi-hit search. Twenty accepted references
-        # provide a useful near-best set; a finite 256-reject allowance avoids
-        # premature stopping on ambiguous primer reads without scanning forever.
-        '--maxaccepts', str(TAXONOMY_SCREEN_MAX_ACCEPTS),
-        '--maxrejects', str(TAXONOMY_SCREEN_MAX_REJECTS),
-        '--maxhits', str(TAXONOMY_SCREEN_MAX_HITS),
-        '--query_cov', f'{TAXONOMY_SCREEN_MIN_QUERY_COVERAGE / 100.0:.2f}',
-        '--threads', str(max(1, int(threads or 1))),
+    core_dir = screen_dir / 'core_classification'
+    core_dir.mkdir(parents=True, exist_ok=True)
+    primary = databases[0]
+    alt_refs = [
+        (str(item.get('reference_fasta') or item.get('ref') or ''),
+         str(item.get('taxonomy_table') or item.get('taxa') or '') or None,
+         str(item.get('name') or ''))
+        for item in databases[1:]
     ]
-    try:
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            'VSEARCH is required for primer-read taxonomy screening but was not found on PATH.'
-        ) from exc
-    if completed.returncode != 0:
-        raise RuntimeError(
-            'VSEARCH primer-read taxonomy screening failed '
-            f'(exit {completed.returncode}): {completed.stderr.strip() or completed.stdout.strip()}'
-        )
+    _primary_path, all_results = classify.run_all_classifications(
+        input_fasta=str(trimmed_fasta),
+        outdir=str(core_dir),
+        primary_ref=str(primary.get('reference_fasta') or primary.get('ref') or ref_fasta),
+        primary_taxa=str(primary.get('taxonomy_table') or primary.get('taxa') or '') or None,
+        primary_name=str(primary.get('name') or 'primary'),
+        alt_refs=alt_refs,
+        threads=max(1, int(threads or 1)),
+        main_db=str(primary.get('name') or 'primary'),
+    )
 
-    # Parse and de-duplicate strand-specific records for the same read/reference.
-    parsed_hits: dict[str, dict[str, dict]] = {}
-    try:
-        with open(matches_path) as handle:
-            for line in handle:
-                fields = line.rstrip('\r\n').split('\t')
-                hit = classify._parse_vsearch_match(fields)
-                if not hit:
-                    continue
-                read_id = query_id_map.get(hit['query'], hit['query'])
-                hit['read_id'] = read_id
-                taxonomy, confidence = classify._lookup_tax(hit['target'], taxonomy_map)
-                hit['taxonomy'] = str(taxonomy or '')
-                hit['taxonomy_confidence'] = confidence
-                query_coverage = float(hit.get('query_coverage') or 0.0)
-                target_coverage = float(hit.get('target_coverage') or 0.0)
-                hit['qualified'] = (
-                    float(hit['identity']) >= TAXONOMY_SCREEN_MIN_IDENTITY
-                    and query_coverage >= TAXONOMY_SCREEN_MIN_QUERY_COVERAGE
-                    and target_coverage >= TAXONOMY_SCREEN_MIN_TARGET_COVERAGE
-                )
-                by_target = parsed_hits.setdefault(read_id, {})
-                previous = by_target.get(hit['target'])
-                score = (
-                    float(hit['identity']), query_coverage, target_coverage,
-                    int(hit.get('alignment_length') or 0),
-                )
-                previous_score = (
-                    float(previous['identity']),
-                    float(previous.get('query_coverage') or 0.0),
-                    float(previous.get('target_coverage') or 0.0),
-                    int(previous.get('alignment_length') or 0),
-                ) if previous else None
-                if previous is None or score > previous_score:
-                    by_target[hit['target']] = hit
-    except FileNotFoundError as exc:
-        raise RuntimeError(f'VSEARCH did not produce the expected hit file: {matches_path}') from exc
+    read_ids = [str(read.read_id) for read in reads]
+    by_database: dict[str, dict[str, dict[str, object]]] = {}
+    all_hit_rows: list[dict[str, object]] = []
+    all_taxonomy_rows: list[dict[str, object]] = []
+    all_concordance_rows: list[dict[str, object]] = []
+    database_manifest: list[dict[str, object]] = []
+    primary_name = str(primary.get('name') or 'primary')
 
-    read_summaries: dict[str, dict[str, object]] = {}
-    hit_rows: list[dict] = []
-    taxonomy_conflict_rows: list[dict] = []
-    for read in reads:
-        read_id = read.read_id
-        all_hits = list(parsed_hits.get(read_id, {}).values())
-        qualifying_hits = [hit for hit in all_hits if hit['qualified']]
-        resolution = _resolve_near_best_taxonomy(qualifying_hits, parse_taxon_string)
-        for conflict in resolution.get('conflicts', []):
-            taxonomy_conflict_rows.append({
-                'ReadID': read_id, 'AssignmentStatus': resolution.get('status', ''),
-                'ReportedTaxonomy': resolution.get('taxonomy', '') or 'NA',
-                'AssignedRank': resolution.get('assigned_rank', 'NA'),
-                'ConflictRank': conflict['rank'], 'DominantTaxon': conflict['dominant_taxon'],
-                'DominantSupportPct': f"{conflict['dominant_support_pct']:.2f}",
-                'RunnerUpTaxon': conflict['runner_up_taxon'],
-                'RunnerUpSupportPct': f"{conflict['runner_up_support_pct']:.2f}",
-                'LeadPctPoints': f"{conflict['lead_pct_points']:.2f}",
-                'DistinctSupportingReferences': conflict['distinct_supporting_references'],
-                'CandidateCount': conflict['candidate_count'],
-            })
-        near_targets = {hit['target'] for hit in resolution['near_best_hits']}
-        for hit in sorted(all_hits, key=lambda item: (-float(item['identity']), str(item['target']))):
-            hit_rows.append({
+    for db in databases:
+        name = str(db.get('name') or 'primary')
+        safe = re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_') or 'taxonomy_db'
+        results = all_results.get(name, {})
+        support_path = core_dir / f'classification_supporting_hits_{safe}.tsv'
+        support_rows = []
+        if support_path.is_file():
+            with support_path.open(encoding='utf-8', newline='') as handle:
+                support_rows = list(csv.DictReader(handle, delimiter='\t'))
+        hits_by_read: dict[str, list[dict[str, object]]] = {}
+        for hit in support_rows:
+            read_id = str(hit.get('Query') or '').strip()
+            if not read_id:
+                continue
+            result = results.get(read_id, ())
+            best_identity = result[1] if len(result) > 1 else None
+            identity = float(hit.get('Identity') or 0.0)
+            evidence_tier = str(hit.get('EvidenceTier') or 'STANDARD_LADDER')
+            qualified = not evidence_tier.upper().startswith('DIAGNOSTIC_')
+            converted = {
                 'ReadID': read_id,
-                'TargetID': hit['target'],
-                'Identity': f"{float(hit['identity']):.3f}",
-                'QueryCoverage': f"{float(hit.get('query_coverage') or 0.0):.2f}",
-                'TargetCoverage': f"{float(hit.get('target_coverage') or 0.0):.2f}",
-                'AlignmentLength': hit.get('alignment_length', ''),
-                'Taxonomy': hit.get('taxonomy', ''),
-                'Qualified': 'yes' if hit['qualified'] else 'no',
-                'NearBest': 'yes' if hit['target'] in near_targets else 'no',
-                'BestIdentity': (
-                    f"{float(resolution['best_identity']):.3f}"
-                    if resolution['best_identity'] is not None else ''
-                ),
-                'IdentityDelta': (
-                    f"{float(resolution['best_identity']) - float(hit['identity']):.3f}"
-                    if resolution['best_identity'] is not None else ''
-                ),
-            })
+                'TargetID': str(hit.get('Target') or ''),
+                'Identity': f'{identity:.3f}',
+                'QueryCoverage': str(hit.get('QueryCoverage') or ''),
+                'TargetCoverage': str(hit.get('TargetCoverage') or ''),
+                'AlignmentLength': str(hit.get('AlignmentLength') or ''),
+                'Taxonomy': str(hit.get('Taxonomy') or ''),
+                'Qualified': 'yes' if qualified else 'no',
+                'NearBest': 'yes' if str(hit.get('NearBest') or '').upper() in {'YES', 'TRUE', '1'} else 'no',
+                'BestIdentity': '' if best_identity is None else f'{float(best_identity):.3f}',
+                'IdentityDelta': '' if best_identity is None else f'{float(best_identity) - identity:.3f}',
+                'EvidenceTier': evidence_tier,
+                'Database': name,
+            }
+            hits_by_read.setdefault(read_id, []).append(converted)
+            all_hit_rows.append(converted)
 
-        near_best = resolution['near_best_hits']
-        best_hit = max(qualifying_hits, key=lambda item: float(item['identity'])) if qualifying_hits else {}
-        read.taxonomy_screen = str(resolution.get('taxonomy') or 'NA')
-        if not near_best:
-            support = 'NO_QUALIFYING_REFERENCE_HITS'
-        elif len(near_best) == 1:
-            support = 'SINGLE_NEAR_BEST_REFERENCE_HIT'
-        elif resolution['assigned_rank'] in {'g', 's', 't'}:
-            support = 'MULTIPLE_NEAR_BEST_HITS_AGREE_AT_GENUS'
-        elif resolution['assigned_rank'] == 'f':
-            support = 'MULTIPLE_NEAR_BEST_HITS_AGREE_AT_FAMILY'
-        else:
-            support = 'MULTIPLE_NEAR_BEST_HITS_WITHOUT_GENUS_FAMILY_RESOLUTION'
-        read_summaries[read_id] = {
-            'taxonomy': read.taxonomy_screen,
-            'assigned_rank': resolution['assigned_rank'],
-            'status': resolution['status'],
-            'support': support,
-            'taxonomy_support_pct': resolution.get('support_pct', 0.0),
-            'taxonomy_lead_pct_points': resolution.get('lead_pct_points', 0.0),
-            'best_hit': best_hit.get('target', ''),
-            'best_identity': resolution['best_identity'],
-            'best_query_coverage': best_hit.get('query_coverage'),
-            'best_target_coverage': best_hit.get('target_coverage'),
-            'qualified_hit_count': len(qualifying_hits),
-            'near_best_hit_count': len(near_best),
-            'near_best_hits': near_best,
-        }
+        read_summaries: dict[str, dict[str, object]] = {}
+        taxonomy_rows: list[dict[str, object]] = []
+        for read_id in read_ids:
+            result = results.get(read_id)
+            if result is None:
+                result = ('NA', 0.0, 'NA', None, None, None, None, None, None, None, None,
+                          'UNRESOLVED', 0.0, 0.0, 'NA', 'NONE', 0,
+                          'NOT_ASSESSED', 'UNRESOLVED', 'No classifier result returned.')
+            values = list(result) + [None] * max(0, 20 - len(result))
+            summary = {
+                'taxonomy': str(values[2] if values[2] is not None else 'NA'),
+                'assigned_rank': str(values[14] or 'NA'),
+                'status': str(values[11] or 'UNRESOLVED'),
+                'support': str(values[19] or ''),
+                'taxonomy_support_pct': values[12] or 0.0,
+                'taxonomy_lead_pct_points': values[13] or 0.0,
+                'consensus_taxonomy': str(values[2] if values[2] is not None else ''),
+                'consensus_assigned_rank': str(values[14] or 'NA'),
+                'consensus_status': str(values[11] or 'UNRESOLVED'),
+                'assignment_confidence': str(values[18] or 'UNRESOLVED'),
+                'assignment_basis': str(values[15] or ''),
+                'best_guess_reason': str(values[19] or ''),
+                'best_guess_supporting_reference_count': int(values[16] or 0),
+                'best_guess_reference_count': int(values[16] or 0),
+                'best_hit': str(values[0] if values[0] is not None else ''),
+                'best_identity': values[1],
+                'best_query_coverage': values[4],
+                'best_target_coverage': values[5],
+                'qualified_hit_count': sum(1 for hit in hits_by_read.get(read_id, []) if hit['Qualified'] == 'yes'),
+                'near_best_hit_count': sum(1 for hit in hits_by_read.get(read_id, []) if hit['NearBest'] == 'yes'),
+                'near_best_hits': [hit for hit in hits_by_read.get(read_id, []) if hit['NearBest'] == 'yes'],
+                'database': name,
+            }
+            read_summaries[read_id] = summary
+            taxonomy_row = {
+                'ID': read_id,
+                'Database': name,
+                'BestHit': summary['best_hit'],
+                'Identity': '' if summary['best_identity'] is None else f"{float(summary['best_identity']):.3f}",
+                'QueryCoverage': '' if summary['best_query_coverage'] is None else f"{float(summary['best_query_coverage']):.2f}",
+                'TargetCoverage': '' if summary['best_target_coverage'] is None else f"{float(summary['best_target_coverage']):.2f}",
+                'QualifiedHitCount': summary['qualified_hit_count'],
+                'NearBestHitCount': summary['near_best_hit_count'],
+                'AssignedRank': summary['assigned_rank'],
+                'Taxon': summary['taxonomy'],
+                'ReadClassificationStatus': summary['status'],
+                'TaxonomySupport': summary['support'],
+                'TaxonomySupportPct': f"{float(summary['taxonomy_support_pct']):.2f}",
+                'TaxonomyLeadPctPoints': f"{float(summary['taxonomy_lead_pct_points']):.2f}",
+                'ConsensusAssignedRank': summary['consensus_assigned_rank'],
+                'ConsensusTaxon': summary['consensus_taxonomy'],
+                'ConsensusStatus': summary['consensus_status'],
+                'AssignmentConfidence': summary['assignment_confidence'],
+                'AssignmentBasis': summary['assignment_basis'],
+                'BestGuessReason': summary['best_guess_reason'],
+                'BestGuessSupportingReferenceCount': summary['best_guess_supporting_reference_count'],
+                'BestGuessReferenceCount': summary['best_guess_reference_count'],
+                'EvidenceTier': str(values[15] or 'NONE'),
+                'AlignmentEvidenceStatus': str(values[17] or 'NOT_ASSESSED'),
+                'AssignmentEvidenceLevel': str(values[18] or 'UNRESOLVED'),
+                'EvidenceInterpretation': str(values[19] or ''),
+            }
+            taxonomy_rows.append(taxonomy_row)
+            all_taxonomy_rows.append(taxonomy_row)
 
-    taxonomy_rows = []
-    for read_id, summary in read_summaries.items():
-        taxonomy_rows.append({
-            'ID': read_id,
-            'BestHit': summary['best_hit'],
-            'Identity': '' if summary['best_identity'] is None else f"{float(summary['best_identity']):.3f}",
-            'QueryCoverage': '' if summary['best_query_coverage'] is None else f"{float(summary['best_query_coverage']):.2f}",
-            'TargetCoverage': '' if summary['best_target_coverage'] is None else f"{float(summary['best_target_coverage']):.2f}",
-            'QualifiedHitCount': summary['qualified_hit_count'],
-            'NearBestHitCount': summary['near_best_hit_count'],
-            'NearBestIdentityDelta': TAXONOMY_SCREEN_NEAR_BEST_IDENTITY_DELTA,
-            'AssignedRank': summary['assigned_rank'],
-            'Taxon': summary['taxonomy'],
-            'ReadClassificationStatus': summary['status'],
-            'TaxonomySupport': summary['support'],
-            'TaxonomySupportPct': f"{float(summary.get('taxonomy_support_pct') or 0.0):.2f}",
-            'TaxonomyLeadPctPoints': f"{float(summary.get('taxonomy_lead_pct_points') or 0.0):.2f}",
+        per_db_dir = screen_dir / 'databases' / safe
+        per_db_dir.mkdir(parents=True, exist_ok=True)
+        write_tsv(per_db_dir / 'taxonomy.tsv', list(taxonomy_rows[0].keys()) if taxonomy_rows else ['ID', 'Database', 'Taxon'], taxonomy_rows)
+        db_hit_rows = [hit for rid in read_ids for hit in hits_by_read.get(rid, [])]
+        write_tsv(per_db_dir / 'read_taxonomy_hits.tsv', [
+            'ReadID', 'TargetID', 'Identity', 'QueryCoverage', 'TargetCoverage',
+            'AlignmentLength', 'Taxonomy', 'Qualified', 'NearBest', 'BestIdentity',
+            'IdentityDelta', 'EvidenceTier', 'Database',
+        ], db_hit_rows)
+        conflicts_file = core_dir / f'taxonomy_conflicts_{safe}.tsv'
+        if conflicts_file.is_file():
+            shutil.copy2(conflicts_file, per_db_dir / 'read_taxonomy_conflicts.tsv')
+
+        groups: dict[str, list[SangerRead]] = {}
+        for read in reads:
+            groups.setdefault(read.sequence_id, []).append(read)
+        concordance_results: dict[str, dict[str, object]] = {}
+        concordance_rows = []
+        for sequence_id, group in sorted(groups.items()):
+            comparison = _compare_primer_read_taxonomy_group(group, read_summaries, parse_taxon_string)
+            concordance_results[sequence_id] = comparison
+            row = {
+                'SequenceID': sequence_id,
+                'Database': name,
+                'ReadIDs': ';'.join(read.read_id for read in group),
+                'Taxonomies': comparison['full_taxonomies'],
+                'ComparedRank': comparison['compared_rank'],
+                'ComparedAssignments': comparison['assignments'],
+                'ConcordanceStatus': comparison['status'],
+                'Concordant': 'no' if comparison['conflict'] else ('yes' if comparison['status'] == 'CONCORDANT' else 'NA'),
+                'Reason': comparison['reason'],
+                'ReadEvidence': comparison['read_evidence'],
+            }
+            concordance_rows.append(row)
+            all_concordance_rows.append(row)
+        write_tsv(per_db_dir / 'read_taxonomy_concordance.tsv', list(concordance_rows[0].keys()) if concordance_rows else ['SequenceID', 'Database'], concordance_rows)
+        by_database[name] = {'read_summaries': read_summaries, 'concordance': concordance_results}
+        database_manifest.append({
+            'name': name,
+            'reference_fasta': str(db.get('reference_fasta') or db.get('ref') or ''),
+            'taxonomy_table': str(db.get('taxonomy_table') or db.get('taxa') or ''),
+            'taxonomy_file': str(per_db_dir / 'taxonomy.tsv'),
+            'hit_file': str(per_db_dir / 'read_taxonomy_hits.tsv'),
+            'concordance_file': str(per_db_dir / 'read_taxonomy_concordance.tsv'),
         })
-    write_tsv(
-        screen_dir / 'taxonomy.tsv',
-        ['ID', 'BestHit', 'Identity', 'QueryCoverage', 'TargetCoverage',
-         'QualifiedHitCount', 'NearBestHitCount', 'NearBestIdentityDelta',
-         'AssignedRank', 'Taxon', 'ReadClassificationStatus', 'TaxonomySupport',
-         'TaxonomySupportPct', 'TaxonomyLeadPctPoints'],
-        taxonomy_rows,
-    )
-    write_tsv(
-        screen_dir / 'read_taxonomy_hits.tsv',
-        ['ReadID', 'TargetID', 'Identity', 'QueryCoverage', 'TargetCoverage',
-         'AlignmentLength', 'Taxonomy', 'Qualified', 'NearBest', 'BestIdentity',
-         'IdentityDelta'],
-        hit_rows,
-    )
-    write_tsv(
-        screen_dir / 'read_taxonomy_conflicts.tsv',
-        ['ReadID', 'AssignmentStatus', 'ReportedTaxonomy', 'AssignedRank',
-         'ConflictRank', 'DominantTaxon', 'DominantSupportPct', 'RunnerUpTaxon',
-         'RunnerUpSupportPct', 'LeadPctPoints', 'DistinctSupportingReferences',
-         'CandidateCount'],
-        taxonomy_conflict_rows,
-    )
-    version_result = subprocess.run(
-        ['vsearch', '--version'], capture_output=True, text=True, check=False,
-    )
-    version_text = (version_result.stdout or version_result.stderr or 'unknown').strip().splitlines()[0]
-    write_tsv(
-        screen_dir / 'taxonomy_screen_policy.tsv',
-        ['PolicyVersion', 'VSEARCHVersion', 'ReferenceFASTA', 'TaxonomyFile',
-         'SearchMinimumIdentityPct', 'SearchMinimumQueryCoveragePct',
-         'FilterMinimumQueryCoveragePct', 'FilterMinimumTargetCoveragePct',
-         'NearBestIdentityDeltaPct', 'MaxAccepts', 'MaxRejects', 'MaxHits'],
-        [{
-            'PolicyVersion': TAXONOMY_SCREEN_POLICY_VERSION,
-            'VSEARCHVersion': version_text,
-            'ReferenceFASTA': str(Path(ref_fasta).expanduser().resolve()),
-            'TaxonomyFile': str(Path(taxa_tsv).expanduser().resolve()) if taxa_tsv else 'reference FASTA headers',
-            'SearchMinimumIdentityPct': TAXONOMY_SCREEN_MIN_IDENTITY,
-            'SearchMinimumQueryCoveragePct': 70.0,
-            'FilterMinimumQueryCoveragePct': TAXONOMY_SCREEN_MIN_QUERY_COVERAGE,
-            'FilterMinimumTargetCoveragePct': TAXONOMY_SCREEN_MIN_TARGET_COVERAGE,
-            'NearBestIdentityDeltaPct': TAXONOMY_SCREEN_NEAR_BEST_IDENTITY_DELTA,
-            'MaxAccepts': TAXONOMY_SCREEN_MAX_ACCEPTS,
-            'MaxRejects': TAXONOMY_SCREEN_MAX_REJECTS,
-            'MaxHits': TAXONOMY_SCREEN_MAX_HITS,
-        }],
-    )
 
-    results: dict[str, dict[str, object]] = {}
-    groups: dict[str, list[SangerRead]] = {}
+    primary_summaries = by_database[primary_name]['read_summaries']
+    primary_concordance = by_database[primary_name]['concordance']
     for read in reads:
-        groups.setdefault(read.sequence_id, []).append(read)
+        read.taxonomy_screen = str(primary_summaries.get(read.read_id, {}).get('taxonomy') or 'NA')
 
-    report_path = outdir / 'read_taxonomy_concordance.tsv'
-    report_rows = []
-    for sequence_id, group in sorted(groups.items()):
-        comparison = _compare_primer_read_taxonomy_group(
-            group, read_summaries, parse_taxon_string,
-        )
-        results[sequence_id] = comparison
-        report_rows.append({
-            'SequenceID': sequence_id,
-            'ReadIDs': ';'.join(read.read_id for read in group),
-            'Taxonomies': comparison['full_taxonomies'],
-            'ComparedRank': comparison['compared_rank'],
-            'ComparedAssignments': comparison['assignments'],
-            'ConcordanceStatus': comparison['status'],
-            'Concordant': 'no' if comparison['conflict'] else (
-                'yes' if comparison['status'] == 'CONCORDANT' else 'NA'
-            ),
-            'Reason': comparison['reason'],
-            'ReadEvidence': comparison['read_evidence'],
-            'TaxonomyScreenPolicy': TAXONOMY_SCREEN_POLICY_VERSION,
-            'MinimumIdentity': TAXONOMY_SCREEN_MIN_IDENTITY,
-            'MinimumQueryCoverage': TAXONOMY_SCREEN_MIN_QUERY_COVERAGE,
-            'MinimumTargetCoverage': TAXONOMY_SCREEN_MIN_TARGET_COVERAGE,
-            'NearBestIdentityDelta': TAXONOMY_SCREEN_NEAR_BEST_IDENTITY_DELTA,
-        })
-    write_tsv(
-        report_path,
-        ['SequenceID', 'ReadIDs', 'Taxonomies', 'ComparedRank', 'ComparedAssignments',
-         'ConcordanceStatus', 'Concordant', 'Reason', 'ReadEvidence',
-         'TaxonomyScreenPolicy', 'MinimumIdentity', 'MinimumQueryCoverage',
-         'MinimumTargetCoverage', 'NearBestIdentityDelta'],
-        report_rows,
-    )
-    return results, str(report_path)
+    primary_dir = screen_dir / 'databases' / re.sub(r'[^A-Za-z0-9]+', '_', primary_name).strip('_')
+    # Keep the legacy primary-database filenames for existing Paper Trail and
+    # onboarding consumers, while also retaining every database separately.
+    primary_taxonomy_rows = [row for row in all_taxonomy_rows if row.get('Database') == primary_name]
+    primary_hits = [row for row in all_hit_rows if row.get('Database') == primary_name]
+    primary_concordance_rows = [row for row in all_concordance_rows if row.get('Database') == primary_name]
+    write_tsv(screen_dir / 'taxonomy.tsv', list(primary_taxonomy_rows[0].keys()) if primary_taxonomy_rows else ['ID', 'Database', 'Taxon'], primary_taxonomy_rows)
+    write_tsv(screen_dir / 'read_taxonomy_hits.tsv', [
+        'ReadID', 'TargetID', 'Identity', 'QueryCoverage', 'TargetCoverage',
+        'AlignmentLength', 'Taxonomy', 'Qualified', 'NearBest', 'BestIdentity',
+        'IdentityDelta', 'EvidenceTier', 'Database',
+    ], primary_hits)
+    write_tsv(screen_dir / 'read_taxonomy_hits_all_databases.tsv', [
+        'ReadID', 'TargetID', 'Identity', 'QueryCoverage', 'TargetCoverage',
+        'AlignmentLength', 'Taxonomy', 'Qualified', 'NearBest', 'BestIdentity',
+        'IdentityDelta', 'EvidenceTier', 'Database',
+    ], all_hit_rows)
+    write_tsv(screen_dir / 'taxonomy_all_databases.tsv', list(all_taxonomy_rows[0].keys()) if all_taxonomy_rows else ['ID', 'Database', 'Taxon'], all_taxonomy_rows)
+    write_tsv(screen_dir / 'read_taxonomy_concordance.tsv', list(primary_concordance_rows[0].keys()) if primary_concordance_rows else ['SequenceID', 'Database'], primary_concordance_rows)
+    write_tsv(screen_dir / 'read_taxonomy_concordance_all_databases.tsv', list(all_concordance_rows[0].keys()) if all_concordance_rows else ['SequenceID', 'Database'], all_concordance_rows)
+    write_tsv(screen_dir / 'taxonomy_databases.tsv', ['Database', 'ReferenceFASTA', 'TaxonomyTable', 'TaxonomyFile', 'HitFile', 'ConcordanceFile'], [
+        {'Database': row['name'], 'ReferenceFASTA': row['reference_fasta'],
+         'TaxonomyTable': row['taxonomy_table'], 'TaxonomyFile': row['taxonomy_file'],
+         'HitFile': row['hit_file'], 'ConcordanceFile': row['concordance_file']}
+        for row in database_manifest
+    ])
+    write_tsv(screen_dir / 'taxonomy_screen_policy.tsv', [
+        'PolicyVersion', 'Classifier', 'PrimaryDatabase', 'DatabaseCount',
+        'SearchTiers', 'DiagnosticTiers', 'MinimumCandidates',
+        'MinimumConsensusSupport', 'MinimumConsensusLead',
+    ], [{
+        'PolicyVersion': 'CORE_CLASSIFIER',
+        'Classifier': 'branchmanager.pipeline.classify.run_all_classifications',
+        'PrimaryDatabase': primary_name,
+        'DatabaseCount': len(databases),
+        'SearchTiers': ';'.join(f'{identity}/{qcov}' for identity, qcov in classify.CLASSIFICATION_SEARCH_TIERS),
+        'DiagnosticTiers': ';'.join(f'{identity}/{qcov}' for identity, qcov in classify.DIAGNOSTIC_SEARCH_TIERS),
+        'MinimumCandidates': classify.CLASSIFICATION_MIN_CANDIDATES,
+        'MinimumConsensusSupport': classify.TAXONOMY_CONSENSUS_MIN_SUPPORT,
+        'MinimumConsensusLead': classify.TAXONOMY_CONSENSUS_MIN_LEAD,
+    }])
+    return primary_concordance, str(screen_dir / 'read_taxonomy_concordance.tsv')
 
 
 def _validate_qc_policy(
@@ -3224,6 +3107,7 @@ def run_paper_trail(
     min_overlap_identity: float = DEFAULT_QC_POLICY.min_overlap_identity,
     screen_ref: Optional[str | Path] = None,
     screen_taxa: Optional[str | Path] = None,
+    taxonomy_databases: Optional[list[dict[str, object]]] = None,
     selected_read_ids: Optional[dict[str, str]] = None,
     threads: int = 4,
     assemble: bool = True,
@@ -3456,6 +3340,7 @@ def run_paper_trail(
         ref_fasta=screen_ref,
         taxa_tsv=screen_taxa,
         threads=int(threads or 1),
+        taxonomy_databases=taxonomy_databases,
     )
     _write_per_base_error_tsv(per_base_error_tsv, reads)
     read_error_pngs, chromatogram_pngs, visual_manifest_rows = _write_paginated_read_visuals(

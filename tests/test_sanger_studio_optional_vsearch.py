@@ -158,7 +158,7 @@ def test_inspection_does_not_rerun_vsearch_by_default():
     assert calls[0].get('screen_taxa') is None
 
 
-def test_inspection_runs_vsearch_only_when_explicitly_requested():
+def test_inspection_never_runs_vsearch_even_when_legacy_request_is_true():
     module, paper_trail = load_studio_module()
     calls = []
     paper_trail.run_paper_trail = _fake_paper_trail_run(calls)
@@ -167,8 +167,11 @@ def test_inspection_runs_vsearch_only_when_explicitly_requested():
         read = root / 'READ001.ab1'
         read.write_bytes(b'ABIF placeholder')
         studio = module.SangerStudio(root, root / 'studio_out')
-        studio.screen_ref = '/reference/gtdb.fna.gz'
-        studio.screen_taxa = '/reference/bac120_taxonomy.tsv.gz'
+        reference = root / 'gtdb.fna'
+        taxa = root / 'bac120_taxonomy.tsv'
+        reference.write_text('>ref\nACGT\n', encoding='utf-8')
+        taxa.write_text('accession\ttaxonomy\nref\td__Bacteria\n', encoding='utf-8')
+        studio.set_taxonomy_screen(reference, taxa)
         studio.map_rows = [{
             'sequence_id': 'QUB_1001', 'file': str(read), 'primer': '27F',
             'direction': 'forward', 'processing_mode': 'best_read',
@@ -176,14 +179,12 @@ def test_inspection_runs_vsearch_only_when_explicitly_requested():
         result = studio.inspect({'sequence_id': 'QUB_1001', 'settings': {}, 'rerun_taxonomy': True})
         manifest = module.RunManifest.last_instance
     assert len(calls) == 1
-    assert calls[0].get('screen_ref') == '/reference/gtdb.fna.gz'
-    assert calls[0].get('screen_taxa') == '/reference/bac120_taxonomy.tsv.gz'
-    assert result['taxonomy_freshness'] == 'FRESH_VSEARCH_RERUN'
-    assert result['taxonomy_screen_message'] == (
-        'Fresh VSEARCH completed against gtdb.fna.gz: 1 per-read assignment(s), 2 candidate hit(s).'
-    )
-    assert ('taxonomy_screen', 'RUNNING',) == manifest.stages[1][:2]
-    assert ('taxonomy_screen', 'COMPLETE',) == manifest.stages[2][:2]
+    assert calls[0].get('screen_ref') is None
+    assert calls[0].get('screen_taxa') is None
+    assert calls[0].get('taxonomy_databases') is None
+    assert result['taxonomy_data_available'] is False
+    assert not any(stage[0] == 'taxonomy_screen' for stage in manifest.stages)
+    assert manifest.data['taxonomy_screen']['enabled'] is False
 
 
 def test_inspection_applies_saved_manual_fallback_read_selection():
@@ -211,16 +212,14 @@ def test_inspection_applies_saved_manual_fallback_read_selection():
     assert calls[0].get('selected_read_ids') == {'QUB_1001': 'READ_REVERSE'}
 
 
-def test_frontend_shows_explicit_vsearch_running_and_completion_feedback():
+def test_frontend_individual_inspection_is_explicitly_qc_only():
     html = (ROOT / 'src' / 'branchmanager' / 'data' / 'sanger_studio.html').read_text()
     inspect = html[html.index('async function inspect()'):html.index('async function processAll()')]
-    message_definition = inspect.index('const runningMessage=rerun')
-    status = inspect.index('setRunFeedback(runningMessage,{loading:true})')
-    request = inspect.index("await api('/api/inspect',body)")
-    completion = inspect.index('r.taxonomy_screen_message')
-    assert message_definition < status < request < completion
-    assert 'FRESH VSEARCH taxonomy screen' in inspect
-    assert 'may take several minutes' in inspect
+    assert 'rerun_taxonomy:false' in inspect
+    assert 'no taxonomy search is run during individual inspection' in inspect
+    assert "await api('/api/inspect',body)" in inspect
+    assert 'rerunTaxonomyCheck' not in inspect
+    assert 'shared core BranchManager classifier' not in inspect
 
 
 def test_selecting_another_isolate_resets_processing_mode_to_its_map_setting():
@@ -241,13 +240,9 @@ def test_selecting_another_isolate_resets_processing_mode_to_its_map_setting():
     assert 'inspectionRunning=false' in inspect
 
 
-def test_inspection_button_and_live_status_explicitly_announce_vsearch():
+def test_batch_read_screening_checkbox_is_described_as_process_all_only():
     html = (ROOT / 'src' / 'branchmanager' / 'data' / 'sanger_studio.html').read_text()
-    inspect = html[
-        html.index('async function inspect()'):
-        html.index('\nasync function processAll()', html.index('async function inspect()'))
-    ]
-    assert "Inspect + VSEARCH running" in inspect
-    assert 'RUNNING: fresh VSEARCH' in inspect
-    assert "r.taxonomy_screen_message||'Fresh VSEARCH taxonomy screening completed" in inspect
-    assert 'aria-live="polite"' in html
+    assert 'Also classify individual trimmed primer reads during Process All (optional)' in html
+    assert 'Individual isolate inspection never launches taxonomy searches.' in html
+    process_all = html[html.index('async function processAll()'):html.index('function rebuildFinalCohortOutputs()')]
+    assert "let rerun=$('#rerunTaxonomyCheck').checked" in process_all

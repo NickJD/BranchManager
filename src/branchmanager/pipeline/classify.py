@@ -347,12 +347,22 @@ def validate_reference_taxonomy_consistency(ref_fasta: Optional[str], taxa_tsv: 
     return warnings
 
 
-def write_reference_taxonomy_warnings(outdir: str, warning_rows):
-    path = Path(outdir) / 'taxonomy_input_warnings.tsv'
-    with open(path, 'w') as fh:
+def write_reference_taxonomy_warnings(outdir: str, warning_rows, db_name: Optional[str] = None):
+    """Write fallback-header warnings without allowing databases to overwrite one another."""
+    safe_db_name = re.sub(r'[^A-Za-z0-9]+', '_', str(db_name or '')).strip('_')
+    filename = (
+        f'taxonomy_input_warnings_{safe_db_name}.tsv'
+        if safe_db_name else 'taxonomy_input_warnings.tsv'
+    )
+    path = Path(outdir) / filename
+    with open(path, 'w', encoding='utf-8') as fh:
         fh.write('Category\tSubjectID\tDetail\n')
         for row in warning_rows:
-            fh.write(f"{row.get('category', 'WARNING')}\t{row.get('subject_id', '')}\t{row.get('detail', '')}\n")
+            fh.write(
+                f"{row.get('category', 'WARNING')}\t"
+                f"{row.get('subject_id', '')}\t"
+                f"{row.get('detail', '')}\n"
+            )
     return str(path)
 
 
@@ -879,8 +889,8 @@ def run_classification_single(
     else:
         try:
             taxa_map, warning_rows = _load_taxa_map_from_reference_fasta(ref_to_use, wanted_ids=matched_target_ids)
+            warn_path = write_reference_taxonomy_warnings(outdir, warning_rows, db_name=db_name)
             if warning_rows:
-                warn_path = write_reference_taxonomy_warnings(outdir, warning_rows)
                 logger.warning('[CLASSIFY][%s] Reference-header taxonomy warnings → %s', db_name, warn_path)
         except Exception as e:
             logger.warning('[CLASSIFY][%s] Could not parse matched reference taxonomy: %s', db_name, e)

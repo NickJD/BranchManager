@@ -529,6 +529,59 @@ def _selection_key(candidate: Candidate, evidence: dict, preferred_length: int) 
     )
 
 
+def _selection_reason(candidate: Candidate, rank: int, *, evidence: dict, preferred_length: int,
+                      tied_on_quality: bool) -> str:
+    """Explain the ordered selection without implying taxonomy is a hard filter."""
+    reasons = []
+    if candidate.quality_class == "FULL_LENGTH_LIKE":
+        reasons.append("full-length-like sequence")
+    elif rank == 1:
+        reasons.append("best available sequence quality")
+    if not candidate.touches_contig_end:
+        reasons.append("does not touch a contig end")
+    if candidate.ambiguous_pct == 0:
+        reasons.append("no ambiguous bases")
+    if abs(candidate.length - preferred_length) == 0:
+        reasons.append(f"matches the {preferred_length} bp preferred length")
+    if tied_on_quality:
+        status = str(evidence.get("gtdbtk_concordance") or "")
+        reasons.append("candidate quality tied; taxonomy concordance and reference match evidence broke the tie" if status else "candidate quality tied; reference match evidence broke the tie")
+    if rank > 1 and not reasons:
+        reasons.append("ranked below the selected candidate by sequence quality and tie-break evidence")
+    return "; ".join(reasons) or "ranked highest by the documented selection criteria"
+
+
+def _write_selection_dashboard(path: Path, candidate_rows: list[dict], genome_rows: dict,
+                               thresholds: dict) -> Path:
+    """Write a self-contained candidate review dashboard for human auditing."""
+    payload = json.dumps({
+        "candidates": candidate_rows,
+        "genomes": list(genome_rows.values()),
+        "thresholds": thresholds,
+    }, ensure_ascii=False).replace("<", "\\u003c")
+    html = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BranchManager · 16S isolate selection</title><style>
+:root{color-scheme:light dark;--bg:#f4f7fb;--card:#fff;--ink:#152438;--muted:#63738a;--line:#dce4ee;--accent:#2474c6;--soft:#e9f3ff}
+@media(prefers-color-scheme:dark){:root{--bg:#111923;--card:#1b2735;--ink:#e5edf7;--muted:#a5b4c8;--line:#34445a;--accent:#72b7f3;--soft:#20364c}}
+*{box-sizing:border-box}body{margin:0;padding:24px;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}main{max-width:1500px;margin:auto}.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}h1{margin:0}p,.muted{color:var(--muted)}.controls{display:flex;gap:10px;flex-wrap:wrap}.controls label{display:grid;gap:4px;color:var(--muted);font-size:12px}input,select{padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}table{border-collapse:collapse;width:100%;font-size:12px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}th{position:sticky;top:0;background:var(--card)}.scroll{max-height:65vh;overflow:auto}.tag{display:inline-block;padding:2px 7px;border-radius:10px;background:var(--soft)}button{background:var(--accent);color:#fff;border:0;border-radius:7px;padding:8px 11px;cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #f0a53a;outline-offset:2px}.compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.compare article{border:1px solid var(--line);border-radius:8px;padding:12px;overflow-wrap:anywhere}.hidden{display:none}@media(max-width:600px){body{padding:12px}}
+</style><main><h1>16S isolate selection</h1><p>Review candidate copies, selection criteria, and evidence. Taxonomy is a tie-breaker; discordance does not exclude a sequence.</p>
+<section class="panel"><strong>Selection policy and run thresholds</strong><p id="policy"></p><div id="thresholds" class="muted"></div></section>
+<section class="panel controls"><label>Search isolate / contig / candidate<input id="search" type="search"></label><label>Selection<select id="selection"><option value="all">All</option><option value="yes">Selected representative</option><option value="no">Other candidates</option></select></label><label>Sequence quality<select id="quality"><option value="all">All classes</option></select></label><label>Taxonomy concordance<select id="concordance"><option value="all">All statuses</option></select></label><label>Compare copies for isolate<select id="genome"></select></label></section>
+<section class="panel"><h2>Candidate comparison</h2><p class="muted">Choose up to four copies from the table to compare sequence quality and taxonomy evidence side by side.</p><div id="comparison" class="compare"></div></section>
+<section class="panel"><h2>Candidate copies</h2><div class="scroll"><table><thead><tr><th>Compare</th><th>Genome / copy</th><th>Selection</th><th>Quality</th><th>Length</th><th>Contig / coordinates</th><th>Edge / ambiguity</th><th>Best reference</th><th>Identity / coverage</th><th>Concordance</th><th>Selection rationale</th></tr></thead><tbody id="rows"></tbody></table></div></section></main>
+<script id="data" type="application/json">'''+payload+'''</script><script>
+(()=>{const d=JSON.parse(document.querySelector('#data').textContent),$=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), selected=new Set();
+$('#policy').textContent='Sequence quality ranks first (full-length-like class, contig-edge status, ambiguous bases, preferred-length distance). Taxonomy concordance and reference match strength only break ties; taxonomy discordance never excludes a candidate.';
+$('#thresholds').textContent=Object.entries(d.thresholds).map(([k,v])=>k.replaceAll('_',' ')+': '+v).join(' · ');
+const qualities=[...new Set(d.candidates.map(x=>x.quality_class))].sort(),concordances=[...new Set(d.candidates.map(x=>x.gtdbtk_concordance))].sort();qualities.forEach(x=>$('#quality').insertAdjacentHTML('beforeend',`<option>${esc(x)}</option>`));concordances.forEach(x=>$('#concordance').insertAdjacentHTML('beforeend',`<option>${esc(x)}</option>`));
+$('#genome').insertAdjacentHTML('beforeend','<option value="all">All isolates</option>');d.genomes.forEach(g=>$('#genome').insertAdjacentHTML('beforeend',`<option value="${esc(g.genome_id)}">${esc(g.genome_id)} · ${g.n_16s_hits} copies</option>`));
+function renderCompare(){const rows=d.candidates.filter(r=>selected.has(r.candidate_id));$('#comparison').innerHTML=rows.map(r=>`<article><strong>${esc(r.candidate_id)}</strong><p>${esc(r.selection_rationale)}</p><div>Quality: ${esc(r.quality_class)} · ${esc(r.length_bp)} bp</div><div>Reference: ${esc(r.vsearch_best_hit||'—')} (${esc(r.vsearch_best_identity_pct||'—')}% identity)</div><div>Concordance: ${esc(r.gtdbtk_concordance)}</div><div>${esc(r.near_top_taxonomic_consensus||r.vsearch_best_reference_taxonomy||'No reference taxonomy')}</div></article>`).join('')||'<span class="muted">No copies selected.</span>'}
+function render(){const q=$('#search').value.toLowerCase(),selection=$('#selection').value,quality=$('#quality').value,concordance=$('#concordance').value,genome=$('#genome').value;const rows=d.candidates.filter(r=>(!q||[r.genome_id,r.candidate_id,r.contig_id].some(v=>String(v||'').toLowerCase().includes(q)))&&(selection==='all'||r.selected_best_for_genome===selection)&&(quality==='all'||r.quality_class===quality)&&(concordance==='all'||r.gtdbtk_concordance===concordance)&&(genome==='all'||genome===r.genome_id));$('#rows').innerHTML=rows.map(r=>`<tr><td><input type="checkbox" data-compare="${esc(r.candidate_id)}" ${selected.has(r.candidate_id)?'checked':''} aria-label="Compare ${esc(r.candidate_id)}"></td><td>${esc(r.genome_id)}<br><span class="muted">${esc(r.candidate_id)}</span></td><td><span class="tag">${r.selected_best_for_genome==='yes'?'Selected':'Candidate'}</span></td><td>${esc(r.quality_class)}</td><td>${esc(r.length_bp)} bp</td><td>${esc(r.contig_id)}:${esc(r.start_1based)}–${esc(r.end_1based_inclusive)} (${esc(r.strand)})</td><td>${r.touches_contig_end==='true'?'Touches end':'Internal'} · ${esc(r.ambiguous_pct)}% ambiguous</td><td>${esc(r.vsearch_best_hit||'—')}</td><td>${esc(r.vsearch_best_identity_pct||'—')}% · qcov ${esc(r.vsearch_best_query_coverage_pct||'—')}%</td><td>${esc(r.gtdbtk_concordance)}</td><td>${esc(r.selection_rationale)}</td></tr>`).join('')||'<tr><td colspan="11">No candidates match these filters.</td></tr>';document.querySelectorAll('[data-compare]').forEach(el=>el.onchange=()=>{if(el.checked&&selected.size>=4){el.checked=false;return}el.checked?selected.add(el.dataset.compare):selected.delete(el.dataset.compare);renderCompare()})}
+['search','selection','quality','concordance','genome'].forEach(id=>$('#'+id).addEventListener('input',render));render();})();</script></html>'''
+    path.write_text(html, encoding="utf-8")
+    return path
+
+
 def _run_vsearch(candidate_fasta: Path, reference_fasta: Path, raw_hits_path: Path, *,
                  vsearch_exe: str, threads: int, minimum_search_identity_pct: float,
                  minimum_search_query_coverage_pct: float, max_hits: int, no_hit_fasta: Path) -> list[str]:
@@ -864,6 +917,19 @@ def run_cli(args: argparse.Namespace) -> int:
             )
         ranked = sorted(candidates, key=lambda c: _selection_key(c, evidence_for(c), args.preferred_length))
         best = ranked[0]
+        best_quality_key = _selection_key(best, evidence_for(best), args.preferred_length)[:4]
+        quality_tie = sum(
+            1 for candidate in ranked
+            if _selection_key(candidate, evidence_for(candidate), args.preferred_length)[:4] == best_quality_key
+        ) > 1
+        for rank, candidate in enumerate(ranked, 1):
+            row = candidate_lookup[candidate.candidate_id]
+            row["selection_rank"] = rank
+            row["selection_rationale"] = _selection_reason(
+                candidate, rank, evidence=evidence_for(candidate),
+                preferred_length=args.preferred_length,
+                tied_on_quality=quality_tie and _selection_key(candidate, evidence_for(candidate), args.preferred_length)[:4] == best_quality_key,
+            )
         best.selected = True
         best_evidence = evidence_for(best)
         candidate_lookup[best.candidate_id]["selected_best_for_genome"] = "yes"
@@ -948,6 +1014,23 @@ def run_cli(args: argparse.Namespace) -> int:
               sorted(no_hits_rows, key=lambda row: row["genome_id"]))
     write_tsv(outdir / "run_manifest.tsv", list(run_rows[0].keys()) if run_rows else [], run_rows)
 
+    selection_thresholds = {
+        "minimum_search_identity_pct": args.minimum_search_identity,
+        "minimum_search_query_coverage_pct": args.minimum_search_query_coverage,
+        "minimum_taxonomy_identity_pct": args.minimum_taxonomy_identity,
+        "minimum_taxonomy_query_coverage_pct": args.minimum_taxonomy_query_coverage,
+        "minimum_taxonomy_target_coverage_pct": args.minimum_taxonomy_target_coverage,
+        "species_identity_heuristic_pct": args.species_identity_threshold,
+        "near_top_identity_delta_pct": args.near_top_identity_delta,
+        "full_length_like_bp": f"{args.min_full_length}–{args.max_full_length}",
+        "preferred_length_bp": args.preferred_length,
+        "maximum_ambiguity_pct": args.max_ambiguity_percent,
+    }
+    dashboard_path = _write_selection_dashboard(
+        outdir / "isolate_selection_dashboard.html", candidate_rows, genome_rows,
+        selection_thresholds,
+    )
+
     manifest = {
         "tool": "branchmanager genomic-16s-selection",
         "tool_version": "1.0.0",
@@ -973,6 +1056,7 @@ def run_cli(args: argparse.Namespace) -> int:
             "candidate_16s_sequences": len(all_candidates), "genomes_without_candidate": len(no_hits_rows),
         },
         "outputs": {
+            "isolate_selection_dashboard": dashboard_path.name,
             "representatives": "best_16s_per_genome.fna", "all_candidates": "all_16s_candidates.fna",
             "candidate_table": "16s_candidates.tsv", "vsearch_hits": "gtdb16s_hits.tsv",
             "taxonomy_assessment": "16s_taxonomy_assessment.tsv", "genome_summary": "genome_16s_summary.tsv",

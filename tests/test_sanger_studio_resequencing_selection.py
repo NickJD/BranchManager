@@ -62,13 +62,20 @@ def test_primer_selection_supports_explicit_deselection_and_single_active_read()
     assert 'selectedReadByPrimer.size' in html
 
 
-def test_candidate_taxonomy_is_explicitly_run_on_selected_candidate_sequence():
+def test_candidate_taxonomy_is_deferred_until_final_cohort_rebuild():
     source = (Path(__file__).parents[1] / "src/branchmanager/sanger_studio.py").read_text()
     html = (Path(__file__).parents[1] / "src/branchmanager/data/sanger_studio.html").read_text()
+    # Keep the backend classifier available for explicit diagnostics, but
+    # do not expose a per-candidate taxonomy action in the review UI.
     assert "def assign_candidate_taxonomy(self, data: dict)" in source
-    assert "paper_trail._screen_primer_read_taxonomy(" in source
-    assert "'/api/assign-candidate-taxonomy'" in html
-    assert "component-read assignments are not inherited" in html
+    assert "_core_classify_fasta(query_fasta" in source
+    assert "classify.run_all_classifications(" in source
+    assert "assignCandidateTaxonomy" not in html
+    assert "/api/assign-candidate-taxonomy" not in html
+    assert (
+        "Taxonomy is deferred and all accepted candidates are classified together "
+        "during Rebuild Final Cohort Outputs."
+    ) in html
 
 
 def test_chromatogram_hover_reports_channel_support_and_peak_quality():
@@ -97,12 +104,11 @@ def test_candidate_taxonomy_rejects_unknown_candidate_and_missing_reference(tmp_
         {"CandidateID": "candidate_1", "ReadIDs": "read1", "Sequence": "ACGT"}
     ]}}
     import pytest
-    with pytest.raises(ValueError, match="taxonomy reference FASTA"):
+    with pytest.raises(ValueError, match="taxonomy database"):
         studio.assign_candidate_taxonomy({"sequence_id": "ss1", "candidate_id": "candidate_1"})
 
 
 def test_candidate_taxonomy_screens_exact_candidate_sequence(tmp_path, monkeypatch):
-    import csv
     from branchmanager import sanger_studio
     from branchmanager.sanger_studio import SangerStudio
 
@@ -111,6 +117,10 @@ def test_candidate_taxonomy_screens_exact_candidate_sequence(tmp_path, monkeypat
     studio = SangerStudio.__new__(SangerStudio)
     studio.jobs = tmp_path / "inspections"
     studio.jobs.mkdir()
+    studio.taxonomy_databases = [{
+        "name": "GTDB", "reference_fasta": str(reference), "taxonomy_table": "",
+        "enabled": True, "primary": True,
+    }]
     studio.screen_ref = str(reference)
     studio.screen_taxa = ""
     studio.last_inspection = {"ss1": {"assembly_candidates": [
@@ -118,24 +128,37 @@ def test_candidate_taxonomy_screens_exact_candidate_sequence(tmp_path, monkeypat
     ]}}
 
     observed = {}
-    def fake_screen(reads, trimmed_fasta, outdir, *, ref_fasta, taxa_tsv, threads):
-        observed["sequence"] = Path(trimmed_fasta).read_text()
-        observed["read_id"] = reads[0].read_id
-        hit_dir = Path(outdir) / "read_taxonomy_screen"
-        hit_dir.mkdir(parents=True, exist_ok=True)
-        with (hit_dir / "read_taxonomy_hits.tsv").open("w", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=["ReadID", "TargetID", "Taxonomy", "Identity", "QueryCoverage", "TargetCoverage", "Qualified", "NearBest"], delimiter="\t")
-            writer.writeheader()
-            writer.writerow({"ReadID": reads[0].read_id, "TargetID": "ref1", "Taxonomy": "Bacteria;Firmicutes;Example", "Identity": "99.0", "QueryCoverage": "100", "TargetCoverage": "100", "Qualified": "yes", "NearBest": "yes"})
-        return ({reads[0].read_id: {"taxonomy": "Bacteria;Firmicutes;Example", "assigned_rank": "g", "status": "PROVISIONAL", "support": "SINGLE_NEAR_BEST_REFERENCE_HIT", "best_hit": "ref1", "best_identity": 99.0, "best_query_coverage": 100.0, "best_target_coverage": 100.0, "qualified_hit_count": 1, "near_best_hit_count": 1}}, str(Path(outdir) / "concordance.tsv"))
+    def fake_core(query_fasta, outdir, databases, *, threads=4):
+        from branchmanager.sanger_studio import _write_tsv
+        query_fasta = Path(query_fasta)
+        observed["fasta"] = query_fasta.read_text()
+        observed["databases"] = databases
+        query_id = observed["fasta"].splitlines()[0][1:]
+        report = Path(outdir) / "report.tsv"
+        potential = Path(outdir) / "potential.tsv"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        _write_tsv(report, ["sequence_id", "database", "taxonomy"], [
+            {"sequence_id": query_id, "database": "GTDB", "taxonomy": "d__Bacteria;p__Firmicutes;g__Example"}
+        ])
+        _write_tsv(potential, ["sequence_id", "database", "target_id", "taxonomy"], [
+            {"sequence_id": query_id, "database": "GTDB", "target_id": "ref1", "taxonomy": "d__Bacteria;p__Firmicutes;g__Example"}
+        ])
+        return {
+            "primary_database": "GTDB",
+            "per_database": {"GTDB": {query_id: ("ref1", 99.0, "d__Bacteria;p__Firmicutes;g__Example", None, 100.0, 100.0, 8, 8, 8, 0, 0, "PROVISIONAL", 80.0, 50.0, "g", "STANDARD_LADDER", 1, "HIGH", "MODERATE", "Core classification")}},
+            "assignment_rows": [{"sequence_id": query_id, "database": "GTDB", "qualified_hit_count": 1, "near_best_hit_count": 1}],
+            "report_paths": {"GTDB": str(report)}, "potential_paths": {"GTDB": str(potential)},
+            "database_names": ["GTDB"], "combined_report": str(report),
+            "combined_potential_report": str(potential),
+        }
 
-    monkeypatch.setattr(sanger_studio.paper_trail, "_screen_primer_read_taxonomy", fake_screen)
+    monkeypatch.setattr(sanger_studio, "_core_classify_fasta", fake_core)
     result = studio.assign_candidate_taxonomy({"sequence_id": "ss1", "candidate_id": "candidate_1"})
-    assert observed["sequence"].startswith(">candidate_")
-    assert "ACGTACGT" in observed["sequence"]
-    assert observed["read_id"].startswith("candidate_")
+    assert observed["fasta"].splitlines()[0].startswith(">candidate_")
+    assert "ACGTACGT" in observed["fasta"]
+    assert len(observed["databases"]) == 1
     assert result["candidate_type"] == "ASSEMBLY"
-    assert result["taxonomy"] == "Bacteria;Firmicutes;Example"
+    assert result["taxonomy"] == "d__Bacteria;p__Firmicutes;g__Example"
     assert result["hits"][0]["TargetID"] == "ref1"
     assert (Path(result["run_directory"]) / "candidate_taxonomy_result.json").is_file()
     assert len(result["sequence_sha256"]) == 64

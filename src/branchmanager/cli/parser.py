@@ -939,6 +939,20 @@ def build_parser():
     maldi_parser.add_argument('--dataset', default='MALDI_TOF_Partner_Isolates')
     maldi_parser.add_argument('-o', '--out', required=True)
 
+    maldi_spectra_parser = sub.add_parser(
+        'import-maldi-spectra',
+        help='Parse Bruker MALDI XML spectra and reconcile analytes to existing partner metadata.',
+        formatter_class=_Fmt,
+    )
+    maldi_spectra_parser.add_argument('--db', required=True,
+        help='Existing BranchManager project SQLite database; this command does not modify it.')
+    maldi_spectra_parser.add_argument('--xml', nargs='+', required=True,
+        help='One or more Bruker MspMatchResult XML files.')
+    maldi_spectra_parser.add_argument('--metadata-workbook', nargs='+', required=True,
+        help='One or more existing partner Excel workbooks or survey CSV/TSV files used by BranchManager.')
+    maldi_spectra_parser.add_argument('--sheet', default='Bulk Upload Template')
+    maldi_spectra_parser.add_argument('-o', '--out', required=True)
+
     partner_workbook_parser = sub.add_parser(
         'import-partner-workbook',
         help='Import isolate metadata and MALDI status from a partner Excel workbook or survey CSV/TSV.',

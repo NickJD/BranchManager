@@ -96,7 +96,8 @@ def test_partner_fasta_with_and_without_qc_provenance(tmp_path):
 def test_maldi_only_isolate_has_no_sequence_and_never_enters_vsearch(tmp_path):
     db = _db(tmp_path)
     m = _tsv(tmp_path / 'maldi.tsv', [{'sequence_id': 'M1', 'partner_id': 'PX',
-                                       'taxon_name': 'Bacillus subtilis', 'taxonomic_rank': 'species'}])
+                                       'taxon_name': 'Bacillus subtilis', 'taxonomic_rank': 'species',
+                                       'create_new_isolate': 'yes'}])
     res = import_maldi_identifications(db, m, default_dataset='PartnerM')
     assert res[0]['result'] != 'REJECTED'
     with db.connect() as conn:
@@ -107,6 +108,23 @@ def test_maldi_only_isolate_has_no_sequence_and_never_enters_vsearch(tmp_path):
     assert 'M1' not in {s for s, _ in records} | {s for s, _ in genome}
     fasta = _write_pool_fasta(records, tmp_path / 'pool.fa')
     assert fasta is None or 'M1' not in Path(fasta).read_text()
+
+
+def test_maldi_resolves_legacy_genome_import_partner_placeholder(tmp_path):
+    db = _db(tmp_path)
+    db.insert_sequences([('LEGACY_G', '')], dataset='PartnerG')
+    db.upsert_sequencing_metadata([{
+        'id': 'LEGACY_G', 'partner_id': 'LEGACY_G', 'dataset': 'PartnerG',
+        'selected_for_wgs': True, 'project_metadata': {'genome_available': True},
+    }])
+    maldi = _tsv(tmp_path / 'legacy_maldi.tsv', [{
+        'sequence_id': 'LEGACY_G', 'partner_id': 'PM',
+        'taxon_name': 'Bacillus subtilis', 'taxonomic_rank': 'species',
+    }])
+    result = import_maldi_identifications(db, maldi)
+    assert result[0]['result'] == 'IMPORTED'
+    assert db.get_sequencing_metadata_for_ids(['LEGACY_G'])['LEGACY_G']['partner_id'] == 'PM'
+    assert len(db.get_maldi_identifications(['LEGACY_G'])) == 1
 
 
 def test_sanger_isolate_with_maldi_keeps_marker_and_counts_once(tmp_path):
@@ -432,6 +450,8 @@ def test_per_observation_concordance_ledger_preserves_multiplicity(tmp_path):
         genomic = _genome_dir(tmp_path, gid=gid, concordance='DISCORDANT_AT_PHYLUM')
         mapping = _tsv(tmp_path / 'mapping.tsv', [{'genome_id': gid, 'sequence_id': 'I1'}])
         import_genome_16s(db, genomic, tmp_path / f'import_{gid}', dataset='PartnerG', genome_metadata=mapping)
+    with db.connect() as conn:
+        assert conn.execute("SELECT partner_id FROM sequencing_metadata WHERE id='I1'").fetchone()[0] == 'UNKNOWN'
     maldi = _tsv(tmp_path / 'maldi.tsv', [
         {'sequence_id': 'I1', 'partner_id': 'PM', 'taxon_name': name, 'taxonomic_rank': 'species'}
         for name in ('Bacillus subtilis', 'Escherichia coli')
